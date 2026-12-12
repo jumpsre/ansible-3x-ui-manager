@@ -1,0 +1,46 @@
+---
+# Go 的任一线程都可能派生核心，不能只读主线程的 children。
+- name: Read children of all panel threads
+  ansible.builtin.command:
+    argv: [find, "{{ _xui_panel }}/task", -name, children, -exec, cat, '{}', '+']
+  register: _xui_children
+  check_mode: false
+  changed_when: false
+  retries: 10
+  delay: 1
+  until: _xui_children.rc == 0 and _xui_children.stdout | trim | length > 0
+
+- name: Resolve child executables
+  ansible.builtin.command:
+    argv: [readlink, "{{ _xui_proc }}/{{ item }}/exe"]
+  loop: "{{ _xui_children.stdout.split() | unique }}"
+  register: _xui_exes
+  check_mode: false
+  changed_when: false
+
+- name: Require a unique bundled Xray
+  vars:
+    matches: "{{ _xui_exes.results | selectattr('stdout', 'match', '^' ~ (_xui_home | regex_escape) ~ '/bin/xray-linux-[^/]+$') | list }}"
+  ansible.builtin.set_fact:
+    _xui_child: "{{ _xui_proc }}/{{ matches[0].item }}"
+    _xui_binary: "{{ matches[0].stdout }}"
+  failed_when: matches | length != 1
+
+- name: Read Xray launch arguments and directory
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [cat, "{{ _xui_child }}/cmdline"]
+    - [readlink, "{{ _xui_child }}/cwd"]
+  register: _xui_launch
+  check_mode: false
+  changed_when: false
+
+- name: Require standard runtime path
+  vars:
+    launch_args: '{{ _xui_launch.results[0].stdout.split(_xui_nul) }}'
+  ansible.builtin.assert:
+    that:
+      - _xui_launch.results[1].stdout == _xui_home
+      - launch_args | length == 4 and launch_args[1] == '-c' and launch_args[3] == ''
+      - launch_args[2] in ['bin/config.json', './bin/config.json', _xui_home ~ '/bin/config.json']

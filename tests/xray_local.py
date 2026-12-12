@@ -1,21 +1,30 @@
 """Exercise a supplied 26.11.9 binary using loopback listeners only."""
 from contextlib import closing
 import ipaddress
+import json
 from pathlib import Path
 import socket
 import subprocess
 import sys
 import time
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import roles.xui_config.library.xui_config as module
-from roles.xui_config.library.xui_config import Problem, enforce, encode, validate
+from policy import enforce
+
+
+def encode(config):
+    return json.dumps(config).encode()
+
+
+def validate(binary, config):
+    subprocess.run([binary, "run", "-test", "-format", "json", "-c", "stdin:"],
+                   input=encode(config), capture_output=True, timeout=45, check=True)
+
 
 binary = Path(sys.argv[1]).resolve()
-module.HOME = binary.parent
+assert subprocess.check_output([binary, "version"]).split()[:2] == [b"Xray", b"26.11.9"]
 try:
     validate(binary, {"outbounds": [{"protocol": "invalid"}]})
-except Problem:
+except subprocess.CalledProcessError:
     print("PASS invalid configuration rejected")
 else:
     raise AssertionError("invalid configuration accepted")

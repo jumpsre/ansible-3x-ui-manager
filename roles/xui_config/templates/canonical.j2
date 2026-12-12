@@ -1,0 +1,13 @@
+{% macro check(obj, names) %}
+{% if obj is not mapping or obj.keys() | difference(names) | map('lower') | intersect(names | map('lower') | list) %}
+invalid
+{% endif %}
+{% endmacro %}
+{{ check(item, ['protocol','settings','streamSettings','targetStrategy','proxySettings','sendThrough','mux']) }}
+{% if direct %}
+{{ check(settings, ['finalRules','redirect','targetStrategy','domainStrategy','ipsBlocked']) }}
+{{ check(stream, ['sockopt','network','method','address','port','security']) }}
+{{ check(sock, ['dialerProxy','domainStrategy','addressPortStrategy','v6only','penetrate']) }}
+{{ check(mux, ['enabled']) }}
+{% endif %}
+ok

@@ -1,0 +1,28 @@
+---
+# 同一语句读取模板和运行文件。先用 json_tree 检查同一对象的重复键，
+# 避免 from_json 静默保留最后一个值后再写回。缺行与 NULL 必须区分。
+- name: Read template and runtime without opening a writable database
+  ansible.builtin.command:
+    argv: "{{ _xui_reader }}"
+    stdin: |
+      WITH template AS (SELECT value FROM settings WHERE key='xrayTemplateConfig'),
+      pair AS MATERIALIZED (
+        SELECT count(*) AS n, value AS raw,
+               CAST(readfile('{{ _xui_home }}/bin/config.json') AS TEXT) AS active
+        FROM template
+      )
+      SELECT raw, active FROM pair
+      WHERE (n=0 OR (n=1 AND typeof(raw)='text' AND json_valid(raw) AND instr(raw,char(0))=0))
+        AND json_valid(active) AND instr(active,char(0))=0
+        AND NOT EXISTS (SELECT 1 FROM json_tree(raw) GROUP BY parent,key HAVING count(*)>1)
+        AND NOT EXISTS (SELECT 1 FROM json_tree(active) GROUP BY parent,key HAVING count(*)>1);
+  register: _xui_read
+  changed_when: false
+  check_mode: false
+
+- name: Decode validated snapshot
+  vars:
+    row: "{{ (_xui_read.stdout | from_json)[0] }}"
+  ansible.builtin.set_fact:
+    _xui_raw: "{{ row.raw }}"
+    _xui_active: "{{ row.active | from_json }}"

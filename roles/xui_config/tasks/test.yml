@@ -1,0 +1,19 @@
+---
+- name: Check bundled core version
+  ansible.builtin.command:
+    argv: ["{{ _xui_binary }}", version]
+    chdir: "{{ _xui_home }}"
+  check_mode: false
+  changed_when: false
+  register: _xui_version
+  failed_when: _xui_version.rc != 0 or _xui_version.stdout.split()[:2] != ['Xray','26.11.9']
+  timeout: 45
+
+- name: Validate full runtime through stdin
+  ansible.builtin.command:
+    argv: ["{{ _xui_binary }}", run, -test, -format, json, -c, 'stdin:']
+    chdir: "{{ _xui_home }}"
+    stdin: "{{ proposed | to_json(allow_nan=false) }}"
+  check_mode: false
+  changed_when: false
+  timeout: 45

@@ -1,0 +1,66 @@
+---
+- name: Identify effective user
+  ansible.builtin.command: id -u
+  register: _xui_uid
+  changed_when: false
+
+- name: Inspect private directory without following symlinks
+  ansible.builtin.stat:
+    path: "{{ _xui_store }}"
+    follow: false
+  register: _xui_dir
+
+- name: Refuse unsafe existing directories
+  ansible.builtin.assert:
+    that: not d.exists or (d.isdir and d.uid == _xui_uid.stdout | int and d.mode == '0700')
+  vars:
+    d: "{{ _xui_dir.stat }}"
+
+- name: Create missing private directory exclusively
+  ansible.builtin.command:
+    argv: [mkdir, -m, '0700', "{{ _xui_store }}"]
+  when: not _xui_dir.stat.exists
+  changed_when: false
+
+- name: Allocate exclusive private file
+  ansible.builtin.tempfile:
+    state: file
+    path: "{{ _xui_store }}"
+    prefix: "{{ 'export-' if xui_operation == 'export' else 'backup-' }}"
+    suffix: .json
+  register: _xui_saved
+  changed_when: false
+
+- name: Persist export or exact before and after values
+  vars:
+    export_data: "{{ {'template': _xui_source, 'runtime': _xui_runtime} }}"
+    backup_data: "{{ {'original': _xui_original, 'applied': _xui_new} }}"
+    payload: "{{ (export_data if xui_operation == 'export' else backup_data) | to_json(ensure_ascii=false, allow_nan=false) }}"
+  block:
+    - name: Write through stdin and sync file contents
+      ansible.builtin.command:
+        argv: [dd, "of={{ _xui_saved.path }}", conv=fsync]
+        stdin: "{{ payload }}"
+        stdin_add_newline: false
+      changed_when: false
+
+    - name: Sync private directory
+      ansible.builtin.command:
+        argv: [sync, "{{ _xui_store }}"]
+      changed_when: false
+
+    - name: Verify on-disk checksum and permissions
+      ansible.builtin.stat:
+        path: "{{ _xui_saved.path }}"
+        checksum_algorithm: sha256
+      register: _xui_disk
+      failed_when: >-
+        _xui_disk.stat.mode != '0600' or _xui_disk.stat.uid != _xui_uid.stdout | int
+        or _xui_disk.stat.checksum != payload | hash('sha256')
+  rescue:
+    - name: Remove incomplete file
+      ansible.builtin.file:
+        path: "{{ _xui_saved.path }}"
+        state: absent
+    - ansible.builtin.fail:
+        msg: Private file verification failed

@@ -1,0 +1,10 @@
+---
+- ansible.builtin.import_tasks: listeners.yml
+  vars:
+    owner: "{{ _xui_panel }}"
+
+- name: Require exact listener ownership and no subscription conflict
+  ansible.builtin.assert:
+    that:
+      - _xui_ports.owned == _xui_expected
+      - _xui_ports.all | select("equalto", _xui_sub | int) | list | length == (1 if _xui_enabled else 0)

@@ -1,0 +1,29 @@
+---
+- name: Reject outbound drift
+  ansible.builtin.assert:
+    that: _xui_summary['出口一致']
+
+- ansible.builtin.import_tasks: policy.yml
+- ansible.builtin.import_tasks: listeners.yml
+  vars:
+    owner: "{{ _xui_child }}"
+- ansible.builtin.import_tasks: test.yml
+  vars:
+    proposed: "{{ _xui_runtime | combine({'outbounds': _xui_candidate.outbounds}) }}"
+
+- ansible.builtin.import_tasks: panel.yml
+- ansible.builtin.import_tasks: core.yml
+- ansible.builtin.import_tasks: snapshot.yml
+- name: Require stable evidence through validation
+  ansible.builtin.assert:
+    that:
+      - _xui_ports.owned | length > 0
+      - _xui_before == [_xui_panel, _xui_child, _xui_binary]
+      - _xui_original == _xui_raw
+      - _xui_runtime == _xui_active
+
+- name: Record plan and exact replacement
+  ansible.builtin.set_fact:
+    _xui_needed: "{{ _xui_candidate != _xui_source }}"
+    _xui_new: "{{ _xui_candidate | to_json(allow_nan=false, ensure_ascii=false) }}"
+    _xui_summary: "{{ _xui_summary | combine({'执行计划': '备份、更新模板并重启' if _xui_candidate != _xui_source else '无需变更'}) }}"

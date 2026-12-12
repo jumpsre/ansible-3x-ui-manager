@@ -1,0 +1,22 @@
+---
+# tcp 表属于整个网络命名空间。只有 fd 中同 inode 的监听才归该进程。
+- name: Sample socket descriptors and both TCP tables
+  ansible.builtin.command:
+    argv: "{{ item }}"
+  loop:
+    - [find, "{{ owner }}/fd", -type, l, -exec, readlink, '{}', '+']
+    - [cat, "{{ owner }}/net/tcp"]
+    - [cat, "{{ owner }}/net/tcp6"]
+  check_mode: false
+  changed_when: false
+  register: _xui_sockets
+
+- name: Require readable TCP tables
+  ansible.builtin.assert:
+    that:
+      - "'inode' in _xui_sockets.results[1].stdout_lines[0]"
+      - "'inode' in _xui_sockets.results[2].stdout_lines[0]"
+
+- name: Separate process listeners from namespace listeners
+  ansible.builtin.set_fact:
+    _xui_ports: "{{ lookup('template', 'ports.json.j2') | from_json }}"

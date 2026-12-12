@@ -1,0 +1,19 @@
+[
+{% for out in _xui_source.outbounds %}
+{% if out.protocol | lower in ['freedom', 'direct'] %}
+{# 26.11.9 会迁移旧策略覆盖 sockopt。只移除相关键，保留其他配置。 #}
+{% set clean = out | dict2items | rejectattr('key','equalto','targetStrategy') | items2dict %}
+{% set settings = out.settings | default({}) | dict2items | rejectattr('key','in',['domainStrategy','targetStrategy']) | items2dict %}
+{% set stream = out.streamSettings | default({}) %}
+{% set sock = stream.sockopt | default({}) | combine({'domainStrategy':'ForceIPv4'}) %}
+{# 域名策略不处理字面量，首条最终规则必须拦截 IPv6。 #}
+{% set rules = settings.finalRules | default([]) %}
+{% set rules = rules if rules[:1] == [_xui_guard] else [_xui_guard] + rules %}
+{{ clean | combine({'settings': settings | combine({'finalRules':rules}),
+                     'streamSettings': stream | combine({'sockopt':sock})}) | to_json }}
+{% else %}
+{{ out | to_json }}
+{% endif %}
+{{ ',' if not loop.last else '' }}
+{% endfor %}
+]

@@ -1,3 +1,39 @@
 ---
 - ansible.builtin.import_tasks: validate.yml
-- ansible.builtin.import_tasks: execute.yml
+
+# 命令结果、模板、异常和 diff 都可能含密钥。只在块外显示白名单摘要。
+- name: Collect private evidence
+  no_log: true
+  diff: false
+  block:
+    - ansible.builtin.import_tasks: preflight.yml
+    - ansible.builtin.import_tasks: panel.yml
+    - ansible.builtin.include_tasks: subscription.yml
+      when: xui_operation == 'subscription'
+    - ansible.builtin.include_tasks: inspect.yml
+      when: xui_operation != 'subscription'
+    - ansible.builtin.include_tasks: plan.yml
+      when: xui_operation == 'ipv4'
+  rescue:
+    - name: Report incomplete evidence
+      ansible.builtin.fail:
+        msg: "无法判断或操作失败（{{ ansible_failed_task.name }}），请检查依赖、版本、权限、进程、监听、配置漂移或不支持的出口"
+      no_log: false
+
+- name: Report safe evidence or preview
+  ansible.builtin.debug:
+    msg: "{{ _xui_summary }}"
+  changed_when: ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+
+- name: Save private files only for actual changes
+  when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+  block:
+    - ansible.builtin.import_tasks: save.yml
+      no_log: true
+      diff: false
+    - name: Report private file location
+      ansible.builtin.debug:
+        msg: "{{ '节点备份' if xui_operation == 'ipv4' else '节点文件' }} {{ _xui_saved.path }}"
+      changed_when: xui_operation == 'export'
+    - ansible.builtin.include_tasks: apply.yml
+      when: xui_operation == 'ipv4'

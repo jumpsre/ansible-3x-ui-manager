@@ -1,0 +1,15 @@
+---
+- ansible.builtin.import_tasks: panel.yml
+- ansible.builtin.import_tasks: core.yml
+- ansible.builtin.import_tasks: snapshot.yml
+- ansible.builtin.import_tasks: listeners.yml
+  vars:
+    owner: "{{ _xui_child }}"
+
+- name: Require new listening core and persistent and generated configuration
+  ansible.builtin.assert:
+    that:
+      - _xui_previous != _xui_child
+      - _xui_ports.owned | length > 0
+      - _xui_raw == expected_raw
+      - _xui_active.outbounds == expected_out

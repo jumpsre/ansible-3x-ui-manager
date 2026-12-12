@@ -1,0 +1,55 @@
+---
+# 跨重启互斥，面板等外部写者仍需事务内比较。中断遗留锁须人工核对。
+- name: Lock configuration changes
+  ansible.builtin.command:
+    argv: [mkdir, -m, '0700', "{{ _xui_store }}/apply.lock"]
+  changed_when: false
+
+- name: Apply and verify synchronously
+  no_log: true
+  diff: false
+  block:
+    - name: Commit only against the captured value
+      block:
+        - ansible.builtin.import_tasks: replace.yml
+          vars:
+            rollback: false
+      rescue:
+        - ansible.builtin.fail:
+            msg: "写入未确认，可能存在并发修改，请核对 {{ _xui_saved.path }}"
+          no_log: false
+
+    # handler 的失败不能由此处 rescue 捕获，因此必须在事务提交后立即同步重启。
+    - name: Recover on restart or verification failure
+      block:
+        - ansible.builtin.import_tasks: restart.yml
+          vars:
+            expected_raw: "{{ _xui_new }}"
+            expected_out: "{{ _xui_candidate.outbounds }}"
+      rescue:
+        - name: Restore only if nobody replaced our value
+          block:
+            - ansible.builtin.import_tasks: replace.yml
+              vars:
+                rollback: true
+            - ansible.builtin.import_tasks: restart.yml
+              vars:
+                expected_raw: "{{ _xui_original }}"
+                expected_out: "{{ _xui_runtime.outbounds }}"
+          rescue:
+            - ansible.builtin.fail:
+                msg: "变更失败，回滚未确认，请人工核对 {{ _xui_saved.path }}"
+              no_log: false
+        - ansible.builtin.fail:
+            msg: "变更失败，已回滚并复查，备份 {{ _xui_saved.path }}"
+          no_log: false
+  always:
+    - name: Release our lock
+      ansible.builtin.command:
+        argv: [rmdir, "{{ _xui_store }}/apply.lock"]
+      changed_when: false
+
+- name: Report verified counts
+  ansible.builtin.debug:
+    msg:
+      复查出口: "{{ lookup('template','stats.json.j2',template_vars={'config': _xui_active}) | from_json }}"

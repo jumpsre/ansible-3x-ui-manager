@@ -1,0 +1,13 @@
+{% set data = _xui_sockets.results %}
+{% set ports = namespace(all=[], owned=[]) %}
+{% for line in data[1].stdout_lines[1:] + data[2].stdout_lines[1:] %}
+{% set fields = line.split() %}
+{% if fields[3] == '0A' %}
+{% set port = fields[1].split(':')[1] | int(base=16) %}
+{% set ports.all = ports.all + [port] %}
+{% if 'socket:[' ~ fields[9] ~ ']' in data[0].stdout_lines %}
+{% set ports.owned = ports.owned + [port] %}
+{% endif %}
+{% endif %}
+{% endfor %}
+{{ {'all': ports.all, 'owned': ports.owned | sort} | to_json }}

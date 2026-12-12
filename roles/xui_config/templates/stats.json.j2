@@ -1,0 +1,12 @@
+{% set counts = namespace(direct=0, forced=0, blocked=0) %}
+{% for out in config.outbounds if out.protocol | lower in ['freedom', 'direct'] %}
+{% set counts.direct = counts.direct + 1 %}
+{% if out.streamSettings.sockopt.domainStrategy | default('') == 'ForceIPv4' %}
+{% set counts.forced = counts.forced + 1 %}
+{% endif %}
+{% if (out.settings.finalRules | default([]))[:1] == [_xui_guard] %}
+{% set counts.blocked = counts.blocked + 1 %}
+{% endif %}
+{% endfor %}
+{{ {'入站': (config.inbounds | default([],true)) | length, '出口': config.outbounds | length,
+    '直连': counts.direct, '显式ForceIPv4': counts.forced, '首条IPv6拦截': counts.blocked} | to_json }}

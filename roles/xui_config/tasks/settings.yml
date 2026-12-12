@@ -1,0 +1,36 @@
+---
+- name: Read only subscription settings in one snapshot
+  ansible.builtin.command:
+    argv: "{{ _xui_reader }}"
+    stdin: |
+      SELECT key,value,typeof(value) AS kind, instr(value,char(0)) AS nul FROM settings
+      WHERE key IN ('subEnable','subPort','webPort') ORDER BY key;
+  check_mode: false
+  changed_when: false
+  register: _xui_settings
+
+- name: Require unique text values and an explicit Go boolean
+  vars:
+    rows: "{{ _xui_settings.stdout | from_json }}"
+  ansible.builtin.assert:
+    that:
+      - rows | rejectattr('kind', 'equalto', 'text') | length == 0
+      - rows | rejectattr('nul', 'equalto', 0) | length == 0
+      - rows | unique(attribute='key') | length == rows | length
+      - (rows | items2dict).subEnable in ['true','True','TRUE','1','T','t','false','False','FALSE','0','F','f']
+
+- name: Resolve configured ports including panel environment override
+  vars:
+    settings: "{{ _xui_settings.stdout | from_json | items2dict }}"
+    override: '{{ _xui_info.results[3].stdout.split(_xui_nul) | select("match","^XUI_PORT=") | first | default("") | regex_replace("^XUI_PORT=","") }}'
+  ansible.builtin.set_fact:
+    _xui_enabled: "{{ settings.subEnable | lower in ['true','1','t'] }}"
+    _xui_web: "{{ override or settings.webPort | default('2053', true) }}"
+    _xui_sub: "{{ settings.subPort | default('2096', true) }}"
+
+- name: Require distinct valid ports
+  ansible.builtin.assert:
+    that:
+      - item is match('^[0-9]+\Z') and 0 < item | int <= 65535
+      - _xui_web | int != _xui_sub | int
+  loop: "{{ [_xui_web, _xui_sub] }}"

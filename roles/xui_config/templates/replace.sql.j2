@@ -1,0 +1,33 @@
+.timeout 5000
+PRAGMA trusted_schema=OFF;
+PRAGMA temp_store=MEMORY;
+BEGIN IMMEDIATE;
+-- 只传受保护文件的路径。原文即使含引号、换行或 CLI 点命令也始终是数据。
+CREATE TEMP TABLE patch(before TEXT, after TEXT);
+INSERT INTO patch
+SELECT json_extract(doc,'$.{{ "applied" if rollback else "original" }}'),
+       json_extract(doc,'$.{{ "original" if rollback else "applied" }}')
+FROM (SELECT CAST(readfile('{{ _xui_saved.path | replace("'", "''") }}') AS TEXT) AS doc);
+CREATE TEMP TABLE guard(ok INTEGER NOT NULL CHECK(ok=1));
+INSERT INTO guard SELECT (before IS NULL OR json_valid(before))
+  AND (after IS NULL OR json_valid(after)) AND (before IS NOT after) FROM patch;
+-- 比较采用二进制相等，缺行只匹配零行，不把 SQL NULL 或重复行当作缺省。
+{% for field in ['before','after'] %}
+INSERT INTO guard SELECT CASE WHEN {{ field }} IS NULL THEN
+  (SELECT count(*) FROM settings WHERE key='xrayTemplateConfig')=0
+ELSE
+  (SELECT count(*) FROM settings WHERE key='xrayTemplateConfig')=1 AND
+  (SELECT value FROM settings WHERE key='xrayTemplateConfig') COLLATE BINARY IS {{ field }}
+END FROM patch;
+{% if field == 'before' %}
+{% if _xui_original is not none %}
+UPDATE settings SET value=(SELECT after FROM patch) WHERE key='xrayTemplateConfig';
+{% elif rollback %}
+DELETE FROM settings WHERE key='xrayTemplateConfig';
+{% else %}
+INSERT INTO settings(key,value) SELECT 'xrayTemplateConfig',after FROM patch;
+{% endif %}
+INSERT INTO guard VALUES(changes()=1);
+{% endif %}
+{% endfor %}
+COMMIT;
