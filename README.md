@@ -140,6 +140,14 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 
 如果 SSH Vault 使用独立密码，将密码文件参数替换为 `--ask-vault-pass`。字段诊断要求节点上有 Python 3。收到字段错误时按中文提示核对相应配置；收到读取失败时，先核对节点上的文件权限和提权方式。格式通过只表示文件符合导入策略。
 
+**hk02 格式检查通过后**，沿用成功诊断时的两份清单、Vault 认证和 sudo 参数，同时去掉 `--tags import_format` 和 `--check`。若交互输入 SSH Vault 密码，正式命令为：
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml --limit hk02 --ask-vault-pass
+```
+
+在同一命令末尾加 `--check` 可预演完整导入，包括检查已有的 `inventory/host_vars/hk02.yml`。正式运行时，目标缺失才创建密文；目标解密内容一致则显示 `changed=0`，冲突则报错并保留原文件。单独保留 `--tags import_format` 会提示补上 `--check`，并在 SSH 握手前停止。
+
 ### 导入校验与输出
 
 - 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。

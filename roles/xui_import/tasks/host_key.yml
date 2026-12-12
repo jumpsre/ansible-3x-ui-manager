@@ -16,19 +16,26 @@
           - route_file == route_file | realpath and route_file is file
         fail_msg: 请设置 ANSIBLE_VARS_ENABLED='' 并检查 main.yml，路径不得含符号链接
 
-    - name: 保留端口和代理供清单按主机覆盖
-      ansible.builtin.set_fact:
-        _import_route:
-          port: "{{ route.ansible_port }}"
-          common_args: "{{ route.ansible_ssh_common_args }}"
-      no_log: true
+    - name: 在控制端验证并初始化连接设置
+      block:
+        - name: 确认配置中含有端口和代理参数
+          ansible.builtin.assert:
+            that:
+              - route is mapping
+              - route.ansible_port is integer and 0 < route.ansible_port <= 65535
+              - route.ansible_ssh_common_args is string
+          no_log: true
 
-    - name: 校验连接设置
-      ansible.builtin.assert:
-        that:
-          - _import_route.port is integer and 0 < _import_route.port <= 65535
-          - _import_route.common_args is string
-      no_log: true
+        - name: 保留端口和代理供清单按主机覆盖
+          ansible.builtin.set_fact:
+            _import_route:
+              port: "{{ route.ansible_port }}"
+              common_args: "{{ route.ansible_ssh_common_args }}"
+          no_log: true
+      rescue:
+        - name: 报告连接设置未初始化
+          ansible.builtin.fail:
+            msg: 请核对 inventory/group_vars/all/main.yml 的 ansible_port 和 ansible_ssh_common_args，端口须为有效整数，代理参数须为字符串。
 
     - name: 校验可选的全局 SSH 用户名
       ansible.builtin.assert:

@@ -4,7 +4,13 @@
     that:
       - ansible_check_mode
       - "'import_format' in ansible_run_tags"
-    fail_msg: 请使用 --tags import_format --check 运行只读诊断。
+    fail_msg: 请使用 --tags import_format --check 运行只读诊断。正式导入请同时去掉 --tags import_format 和 --check。
+  # 此时还未载入目标 SSH 端口。控制端判断模式，避免 Ansible 提前求值连接参数。
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
   tags: [never, import_format]
 
 - name: 在读取凭据前核对 SSH 主机身份
