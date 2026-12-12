@@ -107,9 +107,9 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 ```
 
 - `ssh_login` 先核对主机密钥，再通过 Ansible 的 SSH 认证执行一次无提权的 `true`，无需远端 Python 或 sudo，也不读取安装结果。预演同样执行。它与正常导入使用相同的登录用户、端口、代理和认证配置。正常导入已包含该检查，排障时才需单独执行。严格主机密钥验证和禁用连接复用适用于两阶段；仅主机密钥握手强制禁用身份认证。登录失败后停止该主机的导入。先处理报告的主机信任、认证、控制端依赖或网络类别。若登录成功而后续采集失败，再检查远端 Python、文件路径及读取权限。按需使用 `-b`，仅 sudo 需要密码时加 `-K`。
-- 仅在信任以下两个普通文件及其所在目录时使用。路径不得含符号链接。只提取 `inventory/group_vars/all/main.yml` 的 `ansible_port`（整数）和 `ansible_ssh_common_args`（静态字符串，可为空）及整文件加密的 `inventory/group_vars/all/vault.yml` 的 `vault_ssh_password`（非空字符串）。代理命令在控制端执行，勿在参数中放密码。清单启用严格主机密钥检查并禁用连接复用，请勿覆盖这些保护。
-- `import_ssh.yml` 仅供 `import.yml` 使用。它为 `xui` 添加父组，保留 `xui`、子组和主机在清单中指定的覆盖值，仍要求上述两个文件完整。登录用户由清单或 SSH 配置提供。不要用 `-e @文件` 整体加载组变量，这会覆盖主机设置和提权选项。仅用密钥认证时可用上文单清单入口。
-- 仍须在启动前设置 `ANSIBLE_VARS_ENABLED=''`。角色内检查无法阻止启动时的自动加载。不会自动读取其它组变量或已有 host_vars 作为连接设置。路径以剧本目录为准，输出仍在 `inventory/host_vars/`。
+- 仅在信任以下两个普通文件及其所在目录时使用。路径不得含符号链接。从 `inventory/group_vars/all/main.yml` 读取 `ansible_port`（整数）、`ansible_ssh_common_args`（静态字符串，可为空）及可选的 `ansible_user`（静态非空用户名）。SSH 密码取自整文件加密的 `inventory/group_vars/all/vault.yml` 的 `vault_ssh_password`（非空字符串）。代理命令在控制端执行，勿在参数中放密码。清单启用严格主机密钥检查并禁用连接复用，请勿覆盖这些保护。
+- `import_ssh.yml` 仅供 `import.yml` 使用。用户名按以下顺序选择：显式 `-e ansible_user=账号`、清单中该主机直接指定的 `ansible_user`、上述 `main.yml` 的用户名、清单组默认值。若 `main.yml` 省略用户名，则沿用原清单和 SSH 配置。端口、代理和登录密码仍可由清单组或主机覆盖。不要用 `-e @文件` 整体加载组变量，这会覆盖主机设置和提权选项。仅用密钥认证时可用上文单清单入口。
+- 仍须在启动前设置 `ANSIBLE_VARS_ENABLED=''`。角色内检查无法阻止启动时的自动加载。已有加密的 `inventory/host_vars/<主机>.yml` 可能为普通 `ping` 覆盖用户名、密码或私钥。导入跳过该文件及其它组变量中的连接设置，发布时仍会核对已有目标密文并保留冲突文件。路径以剧本目录为准。
 
 ### 首次登记或排查 SSH 主机密钥
 

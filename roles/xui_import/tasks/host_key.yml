@@ -30,6 +30,21 @@
           - _import_route.common_args is string
       no_log: true
 
+    - name: 校验可选的全局 SSH 用户名
+      ansible.builtin.assert:
+        that:
+          - route.ansible_user is string
+          - route.ansible_user is match('^[^{}\s\x00-\x1f\x7f]+\Z')
+        fail_msg: main.yml 的 ansible_user 须为静态非空用户名
+      when: route.ansible_user is defined
+
+    - name: 为当前目标载入全局登录用户并保留主机级和显式覆盖
+      xui_import_group_user:
+        user: "{{ route.ansible_user }}"
+      when: route.ansible_user is defined
+      changed_when: false
+      no_log: true
+
 - name: 检查 SSH 连接的主机身份
   ansible.builtin.include_tasks:
     file: handshake.yml

@@ -94,6 +94,8 @@ import os, sys
 from pathlib import Path
 args = sys.argv[1:]
 if "-G" in args or "-NT" in args:
+    if args[-1] == "node":
+        assert "User=fixture" in args
     os.execvp("ssh", ["ssh", *args])
 assert args[-1].strip() == "true"
 assert 'User="fixture"' in args and "Port=32023" in args
@@ -108,7 +110,10 @@ if error:
     sys.exit(255)
 """)
     client.chmod(0o700)
-    inventory["xui"]["hosts"]["selected"].update(ansible_user="fixture", ansible_become=True,
+    inventory["xui"]["vars"] = {"ansible_user": "group_default"}
+    with (group / "main.yml").open("a") as settings:
+        settings.write("ansible_user: fixture\n")
+    inventory["xui"]["hosts"]["selected"].update(ansible_become=True,
                                                   ansible_ssh_executable=str(client))
     (project / "inventory/local.yml").write_text(yaml.safe_dump(inventory))
     for n, (error, message) in enumerate([

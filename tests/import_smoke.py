@@ -55,8 +55,15 @@ def test(tmp):
                            xui_install_result=str(src))
         return src
 
+    def write_inventory():
+        data = {"xui": {"vars": {"ansible_user": "group_login"}, "hosts": hosts},
+                "ungrouped": {"hosts": {"localhost": {"ansible_user": "controller_login",
+                                                       "ansible_connection": "local",
+                                                       "ansible_python_interpreter": sys.executable}}}}
+        (inventory / "test.yml").write_text(yaml.safe_dump(data))
+
     def run(*args, fail=False, ssh=False, play="import.yml"):
-        (inventory / "test.yml").write_text(yaml.safe_dump({"xui": {"hosts": hosts}}))
+        write_inventory()
         extra = ["-i", "import_ssh.yml"] if ssh else []
         proc = subprocess.run(["ansible-playbook", *extra, "-i", "inventory/test.yml", play,
                                "--diff", "-vvv", *args], cwd=project, capture_output=True,
@@ -73,19 +80,36 @@ def test(tmp):
     group.mkdir(parents=True)
     (group / "main.yml").write_text(yaml.safe_dump(dict(
         ansible_port=2345, ansible_ssh_common_args="-o ServerAliveInterval=17",
-        ansible_user="wrong", ansible_python_interpreter="/unusable",
+        ansible_user="global_login", ansible_python_interpreter="/unusable",
         ansible_become=True, ansible_connection="unusable", unrelated="ignored")))
     vault = group / "vault.yml"
     vault.write_text("vault_ssh_password: FakeSSHMarker\nunrelated: ignored\n")
     subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, vault],
                    cwd=project, env=env, check=True)
+    add("primary", SOURCE)
+    add("custom", SOURCE)
+    hosts["custom"].update(ansible_port=3456, ansible_password="custom", ansible_user="host_login",
+                           ansible_ssh_common_args="custom")
+    write_inventory()
+    # 普通变量插件的实际合并结果用作基准；此时只有临时清单和合成 Vault。
+    def normal_user(name):
+        data = subprocess.check_output(["ansible", "-i", "inventory/test.yml", name,
+                                        "-m", "debug", "-a", "var=ansible_user",
+                                        "--vault-password-file", key], cwd=project, env=env, text=True)
+        return json.loads(data[data.index("{"):])["ansible_user"]
+
+    expected_users = {name: normal_user(name) for name in hosts}
+    assert expected_users == {"primary": "global_login", "custom": "host_login"}
+    dest.mkdir(mode=0o700)
+    existing_login = dest / "primary.yml"
+    existing_login.write_text("ansible_user: encrypted_host_login\n")
+    existing_login.chmod(0o600)
+    subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, existing_login],
+                   cwd=project, env=env, check=True)
+    assert normal_user("primary") == "encrypted_host_login"
     (group.parent / "xui.yml").write_text("invalid: [")
     (project / "host_vars").mkdir()
     (project / "host_vars/primary.yml").write_text("invalid: [")
-    add("primary", SOURCE)
-    add("custom", SOURCE)
-    hosts["custom"].update(ansible_port=3456, ansible_password="custom",
-                           ansible_ssh_common_args="custom")
     (project / "verify.yml").write_text("""---
 - hosts: xui
   gather_facts: false
@@ -94,12 +118,15 @@ def test(tmp):
     - ansible.builtin.assert:
         that:
           - unrelated is undefined
+          - ansible_user == expected_users[inventory_hostname]
+          - hostvars['localhost'].ansible_user == (expected_controller | default('controller_login'))
           - ansible_port == (2345 if inventory_hostname == 'primary' else 3456)
           - ansible_password == ('FakeSSHMarker' if inventory_hostname == 'primary' else 'custom')
           - ansible_ssh_common_args == ('-o ServerAliveInterval=17' if inventory_hostname == 'primary' else 'custom')
           - "'StrictHostKeyChecking=yes' in ansible_ssh_args"
           - ansible_ssh_host_key_checking
       no_log: true
+      tags: [always]
 """)
     del env["XUI_VAULT_PASSWORD_FILE"]
     assert "未设置 XUI_VAULT_PASSWORD_FILE" in run("--check", ssh=True, fail=True)
@@ -125,9 +152,23 @@ def test(tmp):
     assert "路径不得含符号链接" in run("--check", *vault_args, ssh=True, fail=True)
     vault.unlink()
     (tmp / "linked").rename(vault)
+    run("--check", "--tags", "ssh_login", *vault_args, "-e", json.dumps({"expected_users": expected_users}),
+        ssh=True, play="verify.yml")
+    existing_login.unlink()
+    dest.rmdir()
     assert "changed=1" in run("--check", *vault_args, ssh=True)
     assert not dest.exists()
-    run(*vault_args, ssh=True, play="verify.yml")
+    run(*vault_args, "-e", json.dumps({"expected_users": expected_users}), ssh=True, play="verify.yml")
+    run("--check", *vault_args, "-e", json.dumps({
+        "ansible_user": "explicit_login", "expected_controller": "explicit_login",
+        "expected_users": dict.fromkeys(hosts, "explicit_login"),
+    }), ssh=True, play="verify.yml")
+    route = yaml.safe_load((group / "main.yml").read_text())
+    del route["ansible_user"]
+    (group / "main.yml").write_text(yaml.safe_dump(route))
+    run("--check", *vault_args, "-e", json.dumps({
+        "expected_users": {"primary": "group_login", "custom": "host_login"},
+    }), ssh=True, play="verify.yml")
     assert sorted(p.name for p in dest.iterdir()) == ["custom.yml", "primary.yml"]
     assert list((project / "host_vars").iterdir()) == [project / "host_vars/primary.yml"]
     assert (project / "host_vars/primary.yml").read_text() == "invalid: ["
