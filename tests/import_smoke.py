@@ -214,10 +214,154 @@ def test(tmp):
     target = dest / "ui1.yml"
     original = target.read_bytes()
     assert run(*selected).count("changed=0") == 2
-    first.write_text(SOURCE.replace(TOKEN, "changed"))
-    assert "文件冲突" in run("--limit", "ui1", fail=True)
     assert target.read_bytes() == original
 
+    def vault_file(file, text, password=key, vault_args=()):
+        file.write_text(text)
+        file.chmod(0o600)
+        cmd = ["ansible-vault", "encrypt", *(vault_args or ("--vault-password-file", password)), file]
+        subprocess.run(cmd, cwd=project, env=env, check=True, capture_output=True)
+        return file.read_bytes()
+
+    def encrypt_inline(var_name, value, password=key):
+        return subprocess.check_output(
+            ["ansible-vault", "encrypt_string", "--vault-password-file", password, "--stdin-name", var_name],
+            input=value, cwd=project, env=env, text=True,
+        )
+
+    def hidden_files(name):
+        return sorted(dest.glob(f".{name}.yml.*"))
+
+    expected = dict(xui_api_origin="https://ui.example:2053", xui_api_base_path=PATH, xui_api_token=TOKEN)
+
+    # 格式差异（文档标记、注释、键顺序、引号、CRLF、无尾换行）：三项值一致则不变且不报错。
+    formatted_yaml = (
+        "---\r\n"
+        "# 手工注释\r\n"
+        f'xui_api_token: "{TOKEN}"\r\n'
+        f"xui_api_base_path: '{PATH}'\r\n"
+        f"xui_api_origin: '{expected['xui_api_origin']}'"
+    )
+    before = vault_file(target, formatted_yaml)
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args)
+        assert "changed=0" in output and "三项 API 变量与安装结果一致，未修改" in output
+        assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # 已有其它变量（含模板样式文本和其它字段内联密文）：三项一致则原样保留，不触动文件且不执行模板。
+    literal = "{{ lookup('pipe', 'touch executed') }}"
+    extra_yaml = yaml.safe_dump(dict(
+        ansible_user="kept_login",
+        xui_api_timeout=15,
+        note=literal,
+        **expected,
+    )) + encrypt_inline("extra_secret", "OtherSecretMarker")
+    before = vault_file(target, extra_yaml)
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args)
+        assert "changed=0" in output and "保留已有文件中的其它变量" in output
+        assert "OtherSecretMarker" not in output
+        assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # Vault 1.2 自定义 vault_id：只要密码一致且三项变量值匹配即幂等返回 changed=0。
+    before = vault_file(
+        target,
+        yaml.safe_dump(expected),
+        vault_args=("--vault-id", f"custom@{key}", "--encrypt-vault-id", "custom"),
+    )
+    assert before.startswith(b"$ANSIBLE_VAULT;1.2;AES256;custom")
+    output = run("--limit", "ui1")
+    assert "changed=0" in output and "三项 API 变量与安装结果一致，未修改" in output
+    assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # 空占位、仅文档标记或仅注释：严格禁止自动覆盖，明确报错并原样保留。
+    for placeholder in ["", "---\n", "# 占位\n"]:
+        before = vault_file(target, placeholder)
+        for args in [(), ("--check",)]:
+            output = run("--limit", "ui1", *args, fail=True)
+            assert "空占位 Vault 文件" in output and "未自动覆盖" in output
+            assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # 缺少部分 API 变量：报错列出缺失键名（不暴露其它变量名），保留原文件。
+    partial_yaml = yaml.safe_dump(dict(ansible_user="kept_login", xui_api_origin=expected["xui_api_origin"]))
+    before = vault_file(target, partial_yaml)
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args, fail=True)
+        assert "缺少导入所需变量" in output and "未自动覆盖" in output
+        assert "xui_api_base_path" in output and "xui_api_token" in output
+        assert "xui_api_origin" not in output and "kept_login" not in output
+        assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # 取值差异、类型不匹配、以及同时存在差异与缺失：报错并仅列出相应白名单键名，保留原文件。
+    first.write_text(SOURCE.replace(TOKEN, "changed"))
+    before = vault_file(target, yaml.safe_dump(dict(expected, ansible_user="kept_login")))
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args, fail=True)
+        assert "xui_api_token" in output and "存在差异" in output and "未自动覆盖" in output
+        assert "xui_api_origin" not in output and "xui_api_base_path" not in output and "kept_login" not in output
+        assert target.read_bytes() == before and not hidden_files("ui1")
+    first.write_text(SOURCE)
+
+    for bad_yaml, expected_keys, expected_phrases in [
+        (yaml.safe_dump(dict(expected, xui_api_token=True)), ("xui_api_token",), ("存在差异", "未自动覆盖")),
+        (yaml.safe_dump(dict(expected, xui_api_token=None)), ("xui_api_token",), ("存在差异", "未自动覆盖")),
+        (yaml.safe_dump(dict(xui_api_origin="https://other.example:2053", xui_api_base_path=PATH)),
+         ("xui_api_origin", "xui_api_token"), ("存在差异", "缺少", "未自动覆盖")),
+    ]:
+        before = vault_file(target, bad_yaml)
+        for args in [(), ("--check",)]:
+            output = run("--limit", "ui1", *args, fail=True)
+            for phrase in (*expected_keys, *expected_phrases):
+                assert phrase in output, (phrase, output)
+            assert "other.example" not in output
+            assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # API 变量使用内联 Vault 密文：不可直接比对，报错并保留原文件。
+    inline_api_yaml = (
+        yaml.safe_dump(dict(xui_api_origin=expected["xui_api_origin"], xui_api_base_path=PATH))
+        + encrypt_inline("xui_api_token", TOKEN)
+    )
+    before = vault_file(target, inline_api_yaml)
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args, fail=True)
+        assert "内联 Vault 密文" in output and "xui_api_token" in output and "未自动覆盖" in output
+        assert target.read_bytes() == before and not hidden_files("ui1")
+
+    # 密码错误（同时覆盖显式 XUI_VAULT_PASSWORD_FILE 与默认 ~/.config/ansible/vault_pass）、无效 YAML、非映射。
+    other_key = tmp / "other-key"
+    other_key.write_text("syntheticOtherPassword\n")
+    other_key.chmod(0o600)
+    before_wrong = vault_file(target, yaml.safe_dump(expected), other_key)
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args, fail=True)
+        assert "XUI_VAULT_PASSWORD_FILE 指定的控制端密码文件" in output
+        assert "--ask-vault-pass" in output and "未自动覆盖" in output
+        assert "syntheticOtherPassword" not in output
+        assert target.read_bytes() == before_wrong and not hidden_files("ui1")
+
+    del env["XUI_VAULT_PASSWORD_FILE"]
+    default_key.chmod(0o600)
+    default_key.write_text("distinctDefaultKey2026\n")
+    for args in [(), ("--check",)]:
+        output = run("--limit", "ui1", *args, fail=True)
+        assert "~/.config/ansible/vault_pass" in output
+        assert "--ask-vault-pass" in output and "未自动覆盖" in output
+        assert "distinctDefaultKey2026" not in output
+        assert target.read_bytes() == before_wrong and not hidden_files("ui1")
+    env["XUI_VAULT_PASSWORD_FILE"] = str(key)
+
+    for text, message in [("InvalidYamlMarker: [\n", "不是有效的 YAML"),
+                          ("- ListMarker\n", "不是有效的 YAML 变量映射")]:
+        before = vault_file(target, text, key)
+        for args in [(), ("--check",)]:
+            output = run("--limit", "ui1", *args, fail=True)
+            assert message in output and "未自动覆盖" in output and "Marker" not in output
+            assert target.read_bytes() == before and not hidden_files("ui1")
+
+    first.write_text(SOURCE)
+    target.unlink()
+    run("--limit", "ui1")
+    original = target.read_bytes()
     hosts.clear()
     for i, data in enumerate([
         SOURCE.replace("XUI_API_TOKEN", "OTHER"), SOURCE.replace(TOKEN, ""),
@@ -256,7 +400,7 @@ def test(tmp):
     existing = dest / "existing.yml"
     existing.write_text("manual: true\n")
     existing.chmod(0o600)
-    run(fail=True)
+    assert "不是有效的 Ansible Vault 密文" in run(fail=True)
     assert existing.read_text() == "manual: true\n"
     existing.unlink()
     existing.symlink_to(tmp / "missing")

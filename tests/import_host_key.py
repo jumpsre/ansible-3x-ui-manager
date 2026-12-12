@@ -55,7 +55,9 @@ def test(tmp):
                                  "inventory/local.yml", "import.yml", "--limit", host, *tags, *args,
                                  *(["--ask-vault-pass"] if ask else [])],
                                 cwd=project, env=env, input="synthetic-key\n" if ask else None,
-                                capture_output=True, text=True, timeout=45)
+                                capture_output=True, text=True, timeout=45,
+                                # 脱离控制终端，交互式 Vault 提示才会读取标准输入。
+                                start_new_session=True)
         output = result.stdout + result.stderr
         assert "private-proxy-marker" not in output and "THIS_VAULT_MUST_NEVER_BE_READ" not in output
         assert (result.returncode == 0) == ok, output[-2000:]
@@ -156,7 +158,22 @@ if error:
         assert "FakeImportToken" not in output
         return output
 
-    # 无标签正式命令首先生成密文，再逐字比对已有密文。
+    # 复现用户现场：hk02.yml 是用控制端密码加密的空占位文件（355 字节、明文不超过 15 字节）。
+    # 严禁自动覆盖，必须报错并保留原文件；预演与正式导入都不得生成隐藏备份文件。
+    dest.parent.mkdir(mode=0o700)
+    for placeholder in ["", "---\n"]:
+        dest.write_text(placeholder)
+        dest.chmod(0o600)
+        subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, dest],
+                       cwd=project, env=env, check=True, capture_output=True)
+        original = dest.read_bytes()
+        assert len(original) == 355
+        for args in [("--check",), ()]:
+            output = run_hk02(*args, ok=False)
+            assert "空占位 Vault 文件" in output and "未自动覆盖" in output
+            assert dest.read_bytes() == original and not list(dest.parent.glob(".*"))
+        dest.unlink()
+    # 无标签正式命令首先生成密文，再按语义比对已有密文中的三项 API 变量。
     run_hk02()
     saved_target = dest.read_bytes()
     assert saved_target.startswith(b"$ANSIBLE_VAULT;")
@@ -165,10 +182,46 @@ if error:
     assert "changed=0" in run_hk02("--tags", "import_format", "--check")
     assert "SSH 无提权登录成功" in run_hk02("--tags", "ssh_login")
     assert "changed=0" in run_hk02("--tags", "ssh_host_key")
+    # 已有文件存在注释、不同键顺序与其它变量：三项值一致则幂等通过并保留原文件。
+    dest.write_text(
+        "# 手工备注\n"
+        "xui_api_timeout: 15\n"
+        "xui_api_token: FakeImportToken\n"
+        "xui_api_base_path: /fixture/\n"
+        "xui_api_origin: https://ui.example:2053\n"
+    )
+    dest.chmod(0o600)
+    subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, dest],
+                   cwd=project, env=env, check=True, capture_output=True)
+    with_extras = dest.read_bytes()
+    for args in [("--check",), ()]:
+        output = run_hk02(*args)
+        assert "changed=0" in output and "保留已有文件中的其它变量" in output
+        assert dest.read_bytes() == with_extras
+    # 三项取值不同：严格保留原文件并脱敏列出差异键名。
     source.write_text(source.read_text().replace("FakeImportToken", "FakeImportTokenChanged"))
-    assert "文件冲突" in run_hk02(ok=False)
-    assert "文件冲突" in run_hk02("--check", ok=False)
-    assert dest.read_bytes() == saved_target
+    for args in [(), ("--check",)]:
+        output = run_hk02(*args, ok=False)
+        assert "xui_api_token" in output and "存在差异" in output and "未自动覆盖" in output
+        assert "FakeImportTokenChanged" not in output
+        assert dest.read_bytes() == with_extras
+    source.write_text(source.read_text().replace("FakeImportTokenChanged", "FakeImportToken"))
+    # --ask-vault-pass 仅用于 SSH 组变量 Vault；publish 阶段仍使用控制端密码文件或 XUI_VAULT_PASSWORD_FILE。
+    key.write_text("controller-only-key\n")
+    for args in [("--check",), ()]:
+        output = run_hk02(*args, ok=False)
+        assert "~/.config/ansible/vault_pass" in output and "--ask-vault-pass" in output
+        assert "SSH 组变量" in output and "controller-only-key" not in output
+        assert dest.read_bytes() == with_extras
+    alt_key = tmp / "alt-vault-pass"
+    alt_key.write_text("synthetic-key\n")
+    alt_key.chmod(0o600)
+    env["XUI_VAULT_PASSWORD_FILE"] = str(alt_key)
+    for args in [("--check",), ()]:
+        output = run_hk02(*args)
+        assert "changed=0" in output and dest.read_bytes() == with_extras
+    env.pop("XUI_VAULT_PASSWORD_FILE", None)
+    key.write_text("synthetic-key")
     dest.unlink()
     calls = (tmp / "ssh-calls").read_bytes()
     assert "--tags import_format --check" in run_hk02("--tags", "import_format", ok=False)

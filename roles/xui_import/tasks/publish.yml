@@ -1,5 +1,5 @@
 ---
-- name: 读取控制端密码并在内存中加密
+- name: 读取控制端密码
   no_log: true
   block:
     - name: 读取受保护的密码文件
@@ -11,73 +11,26 @@
       ansible.builtin.assert:
         that:
           - (_import_secret.content | b64decode) is match('^[!-~]+\r?\n?\Z')
+        fail_msg: 控制端密码文件须为单行非空且不含空白的密码
 
-    - name: 使用随机盐加密完整变量文件
-      ansible.builtin.set_fact:
-        _import_cipher: >-
-          {{ _import_api | to_nice_yaml | ansible.builtin.vault(_import_secret.content | b64decode | trim, vault_id='default') }}
+# 已有文件仅做解密与语义核对，严禁自动覆盖：三项 API 变量一致则不变（保留其它变量），
+# 否则报错保留原文件并输出脱敏诊断；目标缺失时才通过硬链接原子创建新密文。
+- name: 核对已有变量或原子发布新密文
+  xui_import_publish:
+    path: "{{ _import_file }}"
+    data: "{{ _import_api }}"
+    password: "{{ _import_secret.content | b64decode | trim }}"
+    explicit_key: "{{ _import_explicit_key is defined }}"
+  register: _import_publish
+  throttle: 1
+  no_log: true
 
-- name: 检查已有变量是否一致
-  when: _import_stats.results[2].stat.exists
-  block:
-    - name: 读取已有密文
-      ansible.builtin.slurp:
-        src: "{{ _import_file }}"
-      register: _import_old
-      no_log: true
+- name: 报告无法发布的原因
+  ansible.builtin.fail:
+    msg: "{{ _import_publish.xui_error }}"
+  when: _import_publish.xui_error is defined
 
-    - name: 验证密文并逐字比较解密后的 YAML
-      vars:
-        existing: "{{ _import_old.content | b64decode }}"
-      ansible.builtin.assert:
-        that:
-          - existing.startswith('$ANSIBLE_VAULT;')
-          - existing | ansible.builtin.unvault(_import_secret.content | b64decode | trim) == _import_api | to_nice_yaml
-      no_log: true
-  rescue:
-    - name: 报告已有文件冲突
-      ansible.builtin.fail:
-        msg: 已有 host_vars 文件冲突或无法解密，保留原文件，请人工核对
-
-- name: 预演创建加密变量文件
-  when: ansible_check_mode and not _import_stats.results[2].stat.exists
+- name: 报告发布结果
   ansible.builtin.debug:
-    msg: "将创建 {{ _import_file }}"
-  changed_when: true
-
-- name: 仅发布新文件
-  when: not ansible_check_mode and not _import_stats.results[2].stat.exists
-  block:
-    - name: 创建控制端私有目录
-      ansible.builtin.file:
-        path: "{{ _import_dir }}"
-        state: directory
-        follow: false
-        mode: '0700'
-      throttle: 1
-
-    - name: 在同一目录创建独立临时文件
-      ansible.builtin.tempfile:
-        path: "{{ _import_dir }}"
-        prefix: .xui-
-      register: _import_temp
-
-    - name: 仅写入密文
-      ansible.builtin.copy:
-        dest: "{{ _import_temp.path }}"
-        content: "{{ _import_cipher }}"
-        decrypt: false
-        mode: '0600'
-      no_log: true
-
-    # link 直接调用硬链接操作，目标已存在时失败，包括目录和悬空链接。
-    - name: 原子创建最终文件，遇到并发冲突时禁止覆盖
-      ansible.builtin.command:
-        argv: [link, "{{ _import_temp.path }}", "{{ _import_file }}"]
-        expand_argument_vars: false
-  always:
-    - name: 删除本机本次创建的临时密文
-      ansible.builtin.file:
-        path: "{{ _import_temp.path }}"
-        state: absent
-      when: _import_temp.path is defined
+    msg: "{{ _import_publish.xui_report }}"
+  changed_when: false

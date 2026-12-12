@@ -146,14 +146,19 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml --limit hk02 --ask-vault-pass
 ```
 
-在同一命令末尾加 `--check` 可预演完整导入，包括检查已有的 `inventory/host_vars/hk02.yml`。正式运行时，目标缺失才创建密文；目标解密内容一致则显示 `changed=0`，冲突则报错并保留原文件。单独保留 `--tags import_format` 会提示补上 `--check`，并在 SSH 握手前停止。
+在同一命令末尾加 `--check` 可预演完整导入，包括核对已有的 `inventory/host_vars/hk02.yml` 并输出脱敏诊断。已有文件的核对与保护规则见下文“已有变量文件”。单独保留 `--tags import_format` 会提示补上 `--check`，并在 SSH 握手前停止。
 
 ### 导入校验与输出
 
 - 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。
 - `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与规范化后的基础路径一致（忽略末尾斜杠）。对于缺少开头斜杠的非空路径，导入会补一个 `/` 后再校验并写入 `xui_api_base_path`。已有开头斜杠的路径保持原样。每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
-- 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接和 `link` 命令的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
-- 仅暂存密文并用硬链接原子创建。解密后 YAML 文本完全相同则不变，已有其它内容、同名目录、无扩展名文件、.yaml、.json 或链接均报错保留。出现冲突时先人工核对，通过 `ansible-vault edit` 维护，或将旧文件安全移出变量目录后重新导入。失败节点不会回滚其它节点。后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
+- 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
+- 新文件先在同一目录写入 0600 密文临时文件，再用硬链接原子创建，写入后会解密复核。同名目录、无扩展名文件、`.yaml`、`.json` 或链接均报错并保留。失败节点不会回滚其它节点。
+- **已有变量文件（严禁自动覆盖）**。发布阶段始终使用控制端密码文件（`XUI_VAULT_PASSWORD_FILE` 或默认 `~/.config/ansible/vault_pass`；`--ask-vault-pass` 仅用于解密 SSH 组变量 Vault，不会用于 `host_vars`）解密并按语义核对 `xui_api_origin`、`xui_api_base_path` 和 `xui_api_token`，绝不自动修改或覆盖已有文件。
+  - 三项取值均与安装结果一致（忽略排版、注释、键顺序、换行符及已有文件中的其它变量）：不修改原文件，显示 `changed=0`。
+  - 其余情况一律报错并保留原文件，按脱敏类别说明具体原因（不显示任何敏感值）：非 Vault 密文、控制端密码文件无法解密、解密后不是有效 YAML 或非变量映射、不含变量的空占位 Vault 文件、API 变量使用内联密文、缺少导入所需变量（仅列缺失键名）、或取值与安装结果存在差异（仅列差异键名）。
+  - 处理方式：密码不一致时可执行 `ansible-vault rekey --new-vault-password-file <控制端密码文件> <文件>` 改用同一密码；内容需调整时使用 `ansible-vault edit <文件>` 维护；确认旧文件（如空占位文件）无需保留时，先将其安全移出 `inventory/host_vars` 目录再重新导入。
+- 后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
 - 在上述 pyenv 环境运行 `python tests/import_smoke.py` 即可离线验证，测试使用隔离的 HOME、临时清单和合成数据。
 
 ## 面板 API 与 Vault
