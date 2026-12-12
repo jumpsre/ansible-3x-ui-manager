@@ -32,7 +32,7 @@ def enforce(config, ok=True):
 
 
 if __name__ == "__main__":
-    default = json.loads((ROOT / "roles/xui_config/vars/default.json").read_text())
+    default = json.loads((ROOT / "tests/default.json").read_text())
     candidate = enforce(default)
     assert candidate["outbounds"][0]["settings"]["finalRules"][1]["ip"] == ["geoip:private"]
     assert enforce(candidate) == candidate

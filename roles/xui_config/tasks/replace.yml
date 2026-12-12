@@ -1,7 +1,0 @@
----
-# -bail 使任一检查失败立即退出，未提交事务由 SQLite 自动撤销。
-- name: Compare and replace exactly one setting under the write lock
-  ansible.builtin.command:
-    argv: "{{ _xui_sqlite + ['file:' ~ _xui_db ~ '?mode=rw'] }}"
-    stdin: "{{ lookup('template', 'replace.sql.j2') }}"
-  changed_when: true

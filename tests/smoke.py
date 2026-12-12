@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert run(*args)[0] == [show, f"{action} x-ui.service", show]
         assert run(*args)[0] == [show, show]
 
+    for name in ["x-ui", "alt", "third"]:
+        (base / f"{name}.service").write_text("active\n")
     restart = ["-e", "xui_action=restart", "-e", "xui_batch=2"]
     log, _ = run(*restart)
     for offset, verb in [(0, "show"), (2, "restart"), (4, "show")]:

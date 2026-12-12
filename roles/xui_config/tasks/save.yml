@@ -33,8 +33,8 @@
 
 - name: Persist export or exact before and after values
   vars:
-    export_data: "{{ {'template': _xui_source, 'runtime': _xui_runtime} }}"
-    backup_data: "{{ {'original': _xui_original, 'applied': _xui_new} }}"
+    export_data: "{{ {'runtime': _xui_runtime} }}"
+    backup_data: "{{ {'original': _xui_source, 'applied': _xui_candidate, 'outboundTestUrl': _url} }}"
     payload: "{{ (export_data if xui_operation == 'export' else backup_data) | to_json(ensure_ascii=false, allow_nan=false) }}"
   block:
     - name: Write through stdin and sync file contents

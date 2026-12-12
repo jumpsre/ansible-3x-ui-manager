@@ -1,0 +1,19 @@
+---
+# 此接口可能自愈写回，仅在明确应用时调用。obj 是二次编码的 JSON。
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: request
+  vars:
+    _endpoint: xray/
+- ansible.builtin.set_fact:
+    _current: "{{ _response.json.obj | from_json }}"
+- name: Reject incomplete or dynamically injected outbounds
+  ansible.builtin.assert:
+    that:
+      - _current.xraySetting is mapping and 'xraySetting' not in _current.xraySetting
+      - _current.xraySetting.outbounds | type_debug == 'list'
+      - _current.xraySetting.outbounds | reject('mapping') | length == 0
+      - _current.xraySetting.outbounds | rejectattr('protocol','string') | length == 0
+      - _current.outboundTestUrl is string and _current.outboundTestUrl | trim | length > 0
+      - _current.outboundTestUrl is match('^https?://[^/@?#\s]+([/?#][^\s]*)?\Z')
+      - not _current.get('subscriptionOutbounds') and not _current.get('subscriptionOutboundTags')

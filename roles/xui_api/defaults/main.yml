@@ -1,0 +1,4 @@
+---
+xui_service: x-ui
+xui_api_base_path: /
+xui_api_timeout: 15

@@ -1,5 +1,7 @@
 ---
-- ansible.builtin.import_tasks: listeners.yml
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: listeners
   vars:
     owner: "{{ _xui_panel }}"
 

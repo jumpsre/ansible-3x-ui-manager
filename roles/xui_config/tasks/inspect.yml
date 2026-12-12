@@ -1,32 +1,21 @@
 ---
+# getConfigJson 构建配置时会结算流量，xray/ 会修复嵌套模板。只读路径避开二者。
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: panel
 - ansible.builtin.import_tasks: core.yml
-- name: Remember process identities
-  ansible.builtin.set_fact:
-    _xui_before: "{{ [_xui_panel, _xui_child, _xui_binary] }}"
-
-- ansible.builtin.import_tasks: snapshot.yml
-- ansible.builtin.import_tasks: core.yml
-
-# 只有确认 3.12.0 且数据库缺行时才使用该版本内置模板。
-- name: Keep original template and runtime for comparison and recovery
-  ansible.builtin.set_fact:
-    _xui_original: "{{ _xui_raw }}"
-    _xui_source: "{{ (lookup('file', role_path ~ '/vars/default.json') if _xui_raw is none else _xui_raw) | from_json }}"
-    _xui_runtime: "{{ _xui_active }}"
-
-- name: Validate snapshot structure
-  ansible.builtin.assert:
+- ansible.builtin.set_fact:
+    _before: "{{ [_xui_panel, _xui_child, _xui_binary, _panel_version, _core_version] }}"
+- ansible.builtin.slurp:
+    src: "{{ _xui_home }}/bin/config.json"
+  register: _disk
+- ansible.builtin.set_fact:
+    _xui_runtime: "{{ _disk.content | b64decode | from_json }}"
+- ansible.builtin.assert:
     that:
-      - _xui_before == [_xui_panel, _xui_child, _xui_binary]
-      - item is mapping and item.outbounds is defined and item.outbounds | type_debug == 'list'
-      - item.outbounds | reject('mapping') | list | length == 0
-      - item.outbounds | rejectattr('protocol', 'string') | list | length == 0
-  loop: "{{ [_xui_source, _xui_runtime] }}"
-
-- name: Summarize only counts and equality
-  ansible.builtin.set_fact:
-    _xui_summary:
-      模板来源: "{{ '内置默认' if _xui_original is none else 'SQLite' }}"
-      持久模板: "{{ lookup('template', 'stats.json.j2', template_vars={'config': _xui_source}) | from_json }}"
-      运行快照: "{{ lookup('template', 'stats.json.j2', template_vars={'config': _xui_runtime}) | from_json }}"
-      出口一致: "{{ _xui_source.outbounds == _xui_runtime.outbounds }}"
+      - _core_state == 'running'
+      - _xui_runtime.outbounds | type_debug == 'list'
+      - _xui_runtime.outbounds | reject('mapping') | length == 0
+      - _xui_runtime.outbounds | rejectattr('protocol','string') | length == 0
+- ansible.builtin.set_fact:
+    _xui_summary: "{{ _xui_summary | combine({'运行文件': lookup('template','stats.json.j2', template_vars={'config': _xui_runtime}) | from_json, '持久模板': '只读阶段未查询'}) }}"

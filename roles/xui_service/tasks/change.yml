@@ -10,8 +10,10 @@
       changed_when: true
       when: ansible_check_mode
 
-    - name: Run systemctl synchronously
-      ansible.builtin.command:
-        argv: ['systemctl', '{{ xui_action }}', '{{ _xui_service_unit }}']
-      changed_when: true
+    # 模块返回的完整 unit 可能含 Environment，报告只使用 show 的白名单字段。
+    - name: Apply systemd state synchronously
+      ansible.builtin.systemd_service:
+        name: "{{ _xui_service_unit }}"
+        state: "{{ {'start':'started','stop':'stopped','restart':'restarted'}[xui_action] }}"
+      no_log: true
       when: not ansible_check_mode

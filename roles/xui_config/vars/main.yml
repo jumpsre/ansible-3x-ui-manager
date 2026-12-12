@@ -1,11 +1,3 @@
 ---
-_xui_home: /usr/local/x-ui
-_xui_db: /etc/x-ui/x-ui.db
-_xui_proc: /proc
 _xui_store: /var/lib/xui-private
-_xui_unit: "{{ xui_service | regex_replace('[.]service$', '') }}.service"
-_xui_sqlite: [sqlite3, -batch, -bail, -init, /dev/null, -json]
-_xui_reader: "{{ _xui_sqlite + ['-readonly', 'file:' ~ _xui_db ~ '?mode=ro'] }}"
 _xui_guard: {action: block, ip: ['::/0']}
-# /proc 的 cmdline 与 environ 以 NUL 分隔，避免 Jinja 字符串转义差异。
-_xui_nul: "{{ 'AA==' | b64decode }}"

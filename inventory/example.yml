@@ -4,6 +4,12 @@ all:
       vars:
         ansible_user: deploy
         xui_service: x-ui
+        # 仅 config.yml 使用。每台机器的真实地址、基础路径和令牌放在加密 host_vars。
+        # xui_api_origin: https://panel.example.org:2053
+        # xui_api_base_path: /example/
+        # xui_api_token 必须从 Vault 提供，不要在清单里填写。
+        # xui_api_ca_path: /etc/ssl/certs/panel-ca.pem
+        # xui_api_timeout: 15
       children:
         canary:
           hosts:

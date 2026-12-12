@@ -4,8 +4,8 @@
   gather_facts: false
   strategy: linear
   # 变更一次只处理一台，失败即停；只读检测让其他节点仍能报告。
-  serial: "{{ '100%' if xui_operation in ['subscription', 'inspect'] else 1 }}"
-  any_errors_fatal: "{{ xui_operation not in ['subscription', 'inspect'] }}"
+  serial: "{{ '100%' if xui_operation in ['subscription', 'inspect', 'status'] else 1 }}"
+  any_errors_fatal: "{{ xui_operation not in ['subscription', 'inspect', 'status'] }}"
   vars:
     xui_operation: inspect
   roles:

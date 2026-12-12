@@ -1,55 +1,64 @@
 ---
-# 跨重启互斥，面板等外部写者仍需事务内比较。中断遗留锁须人工核对。
-- name: Lock configuration changes
-  ansible.builtin.command:
-    argv: [mkdir, -m, '0700', "{{ _xui_store }}/apply.lock"]
-  changed_when: false
-
-- name: Apply and verify synchronously
+- name: Recheck identity and snapshots before writing
   no_log: true
   diff: false
   block:
-    - name: Commit only against the captured value
+    - ansible.builtin.import_role:
+        name: xui_api
+        tasks_from: status
+    - ansible.builtin.import_role:
+        name: xui_api
+        tasks_from: panel
+    - ansible.builtin.import_tasks: core.yml
+    - ansible.builtin.slurp:
+        src: "{{ _xui_home }}/bin/config.json"
+      register: _latest
+    - ansible.builtin.import_tasks: template.yml
+    - ansible.builtin.assert:
+        that:
+          - _before == [_xui_panel, _xui_child, _xui_binary, _panel_version, _core_version]
+          - _core_state == 'running' and _latest.content == _disk.content
+          - _current == _original
+  rescue:
+    - ansible.builtin.fail:
+        msg: 写前复核失败，未提交更新
+      no_log: false
+
+- name: Apply and verify once
+  no_log: true
+  diff: false
+  block:
+    - ansible.builtin.import_tasks: update.yml
+      vars:
+        desired: "{{ _xui_candidate }}"
+    - ansible.builtin.import_tasks: verify.yml
+      vars:
+        desired: "{{ _xui_candidate }}"
+  rescue:
+    # 请求失败也可能已部分保存。只恢复仍精确匹配本次候选的状态。
+    - name: Recover only our own observed change
       block:
-        - ansible.builtin.import_tasks: replace.yml
+        - ansible.builtin.import_role:
+            name: xui_api
+            tasks_from: panel
+        - ansible.builtin.import_tasks: template.yml
+        - ansible.builtin.assert:
+            that:
+              - _xui_panel == _before[0]
+              - "_current in [_original, _original | combine({'xraySetting': _xui_candidate})]"
+        - ansible.builtin.set_fact:
+            _restore: "{{ _current != _original }}"
+        - ansible.builtin.import_tasks: update.yml
           vars:
-            rollback: false
+            desired: "{{ _xui_source }}"
+          when: _restore
+        - ansible.builtin.import_tasks: verify.yml
+          vars:
+            desired: "{{ _xui_source }}"
       rescue:
         - ansible.builtin.fail:
-            msg: "写入未确认，可能存在并发修改，请核对 {{ _xui_saved.path }}"
+            msg: 状态漂移或恢复未确认，停止写入，请结合节点备份人工核查
           no_log: false
-
-    # handler 的失败不能由此处 rescue 捕获，因此必须在事务提交后立即同步重启。
-    - name: Recover on restart or verification failure
-      block:
-        - ansible.builtin.import_tasks: restart.yml
-          vars:
-            expected_raw: "{{ _xui_new }}"
-            expected_out: "{{ _xui_candidate.outbounds }}"
-      rescue:
-        - name: Restore only if nobody replaced our value
-          block:
-            - ansible.builtin.import_tasks: replace.yml
-              vars:
-                rollback: true
-            - ansible.builtin.import_tasks: restart.yml
-              vars:
-                expected_raw: "{{ _xui_original }}"
-                expected_out: "{{ _xui_runtime.outbounds }}"
-          rescue:
-            - ansible.builtin.fail:
-                msg: "变更失败，回滚未确认，请人工核对 {{ _xui_saved.path }}"
-              no_log: false
-        - ansible.builtin.fail:
-            msg: "变更失败，已回滚并复查，备份 {{ _xui_saved.path }}"
-          no_log: false
-  always:
-    - name: Release our lock
-      ansible.builtin.command:
-        argv: [rmdir, "{{ _xui_store }}/apply.lock"]
-      changed_when: false
-
-- name: Report verified counts
-  ansible.builtin.debug:
-    msg:
-      复查出口: "{{ lookup('template','stats.json.j2',template_vars={'config': _xui_active}) | from_json }}"
+    - ansible.builtin.fail:
+        msg: "{{ '更新失败，已回滚并复核' if _restore else '更新失败，复核时仍为原配置' }}"
+      no_log: false

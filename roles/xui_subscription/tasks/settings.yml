@@ -1,0 +1,37 @@
+---
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: panel
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: request
+  vars:
+    _endpoint: setting/all
+
+- name: Require boolean and integer ports
+  vars:
+    settings: "{{ _response.json.obj }}"
+  ansible.builtin.assert:
+    that:
+      - settings.subEnable is boolean
+      - settings.subPort is integer and 0 < settings.subPort <= 65535
+      - settings.webPort is integer and 0 < settings.webPort <= 65535
+
+# 只提取端口覆盖，避免读取其它环境变量到控制端。
+- name: Check panel port override
+  ansible.builtin.command:
+    argv: [grep, -az, '^XUI_PORT=', "{{ _xui_panel }}/environ"]
+  register: _override
+  check_mode: false
+  changed_when: false
+  failed_when: _override.rc not in [0,1]
+
+- ansible.builtin.set_fact:
+    _xui_enabled: "{{ _response.json.obj.subEnable }}"
+    _xui_web: "{{ _response.json.obj.webPort if _override.rc == 1 else _override.stdout.rstrip(_xui_nul)[9:] | int }}"
+    _xui_sub: "{{ _response.json.obj.subPort }}"
+
+- ansible.builtin.assert:
+    that:
+      - _override.rc == 1 or _override.stdout.rstrip(_xui_nul) is match('^XUI_PORT=[0-9]+\Z')
+      - 0 < _xui_web <= 65535 and _xui_web != _xui_sub

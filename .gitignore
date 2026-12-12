@@ -14,3 +14,9 @@ export-*.json
 backup-*.json
 config.json
 x-ui.db*
+# 仅用 Vault 保管连接参数，不提交日志和本地凭据
+*.vault
+vault*.yml
+vault*.yaml
+*.log
+.env.*

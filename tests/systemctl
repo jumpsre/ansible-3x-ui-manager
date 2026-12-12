@@ -3,7 +3,9 @@ set -eu
 cd "$XUI_TEST_DIR"
 action=$1
 unit=${3:-$2}
-echo "$action $unit" >> events
+if [ "$action" != show ] || [ "$#" != 2 ]; then
+  echo "$action $unit" >> events
+fi
 case "$action" in
   show)
     echo "LoadState=${MOCK_LOAD:-loaded}"

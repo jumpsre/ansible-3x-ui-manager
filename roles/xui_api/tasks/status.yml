@@ -1,0 +1,18 @@
+---
+- ansible.builtin.import_tasks: request.yml
+  vars:
+    _endpoint: server/status
+
+- name: Check supported panel status
+  ansible.builtin.assert:
+    that:
+      - _response.json.obj.panelVersion in ['3.4.2','3.12.0']
+      - _response.json.obj.xray.state in ['running','stop','error']
+  no_log: true
+
+- name: Keep only version and process state
+  ansible.builtin.set_fact:
+    _panel_version: "{{ _response.json.obj.panelVersion }}"
+    _core_version: "{{ _response.json.obj.xray.version }}"
+    _core_state: "{{ _response.json.obj.xray.state }}"
+  no_log: true

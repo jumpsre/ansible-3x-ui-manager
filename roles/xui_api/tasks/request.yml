@@ -1,0 +1,41 @@
+---
+# 在受管机发请求。禁止 netrc 覆盖认证，也不把密钥交给代理或重定向目标。
+- name: Call allowlisted panel endpoint
+  no_log: true
+  diff: false
+  block:
+    - ansible.builtin.assert:
+        that:
+          - _endpoint in ['server/status','setting/all'] or
+            (not ansible_check_mode and xui_operation == 'ipv4' and _endpoint in ['xray/','xray/update'])
+
+    - ansible.builtin.uri:
+        url: "{{ xui_api_origin }}{{ xui_api_base_path | regex_replace('/$', '') }}/panel/api/{{ _endpoint }}"
+        method: "{{ 'GET' if _endpoint == 'server/status' else 'POST' }}"
+        headers:
+          Authorization: "Bearer {{ xui_api_token }}"
+          X-Requested-With: XMLHttpRequest
+        body_format: form-urlencoded
+        body: "{{ _form if _endpoint == 'xray/update' else omit }}"
+        use_netrc: false
+        use_proxy: false
+        follow_redirects: none
+        unredirected_headers: [Authorization]
+        validate_certs: true
+        ca_path: "{{ xui_api_ca_path | default(omit) }}"
+        timeout: "{{ xui_api_timeout }}"
+        status_code: 200
+      register: _response
+      check_mode: false
+      changed_when: _endpoint == 'xray/update'
+      # 2.19 即使 no_log 也会在失败标题输出 HTTP reason，统一用无正文断言。
+      failed_when: false
+
+    - name: Require HTTP 200 and explicit API success
+      ansible.builtin.assert:
+        that:
+          - _response.status | default(0) == 200
+          - _response.json | default(none) is mapping
+          - _response.json.success | default(false) is sameas true
+          - _endpoint == 'xray/update' or _response.json.obj | default(none) is not none
+        fail_msg: Panel request rejected or invalid response

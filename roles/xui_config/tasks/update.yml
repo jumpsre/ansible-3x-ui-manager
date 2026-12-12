@@ -1,0 +1,10 @@
+---
+# update 先保存模板、再写测试 URL，最后自行热更新或重启。绝不重试写入。
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: request
+  vars:
+    _endpoint: xray/update
+    _form:
+      xraySetting: "{{ desired | to_json(allow_nan=false, ensure_ascii=false) }}"
+      outboundTestUrl: "{{ _url }}"

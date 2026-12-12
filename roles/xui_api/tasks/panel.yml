@@ -14,7 +14,7 @@
   ansible.builtin.set_fact:
     _xui_panel: "{{ _xui_proc }}/{{ _xui_pid.stdout }}"
 
-- name: Read service, executable, working directory, version, environment and open files
+- name: Bind API version to the local active panel
   ansible.builtin.command:
     argv: "{{ item }}"
     chdir: "{{ _xui_home }}"
@@ -22,20 +22,12 @@
     - [systemctl, is-active, "{{ _xui_unit }}"]
     - [readlink, "{{ _xui_panel }}/exe", "{{ _xui_panel }}/cwd"]
     - ["{{ _xui_home }}/x-ui", -v]
-    - [cat, "{{ _xui_panel }}/environ"]
-    - [find, "{{ _xui_panel }}/fd", -type, l, -exec, readlink, '{}', '+']
   register: _xui_info
   check_mode: false
   changed_when: false
 
-- name: Require stock active SQLite panel
-  vars:
-    info: "{{ _xui_info.results }}"
-    env: '{{ info[3].stdout.split(_xui_nul) }}'
-  ansible.builtin.assert:
+- ansible.builtin.assert:
     that:
-      - info[0].stdout == 'active'
-      - info[1].stdout_lines == [_xui_home ~ '/x-ui', _xui_home]
-      - info[2].stdout == '3.12.0'
-      - env | select('match', '^XUI_DB_TYPE=') | reject('match', '^XUI_DB_TYPE=(sqlite)?$') | list | length == 0
-      - _xui_db in info[4].stdout_lines
+      - _xui_info.results[0].stdout == 'active'
+      - _xui_info.results[1].stdout_lines == [_xui_home ~ '/x-ui', _xui_home]
+      - _xui_info.results[2].stdout == _panel_version

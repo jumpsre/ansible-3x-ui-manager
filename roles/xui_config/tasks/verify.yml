@@ -1,15 +1,31 @@
 ---
-- ansible.builtin.import_tasks: panel.yml
+- ansible.builtin.import_tasks: template.yml
+- name: Verify complete settings and preserved URL
+  ansible.builtin.assert:
+    that: "_current == _original | combine({'xraySetting': desired})"
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: status
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: panel
 - ansible.builtin.import_tasks: core.yml
-- ansible.builtin.import_tasks: snapshot.yml
-- ansible.builtin.import_tasks: listeners.yml
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: listeners
   vars:
     owner: "{{ _xui_child }}"
-
-- name: Require new listening core and persistent and generated configuration
-  ansible.builtin.assert:
+- ansible.builtin.assert:
     that:
-      - _xui_previous != _xui_child
-      - _xui_ports.owned | length > 0
-      - _xui_raw == expected_raw
-      - _xui_active.outbounds == expected_out
+      - _core_state == 'running' and _xui_ports.owned | length > 0
+      - '[_xui_panel, _xui_binary, _panel_version, _core_version] == [_before[0], _before[2], _before[3], _before[4]]'
+
+# 新版热更新应刷新磁盘，旧版仅在进程重启后要求运行文件同步。
+- name: Verify regenerated runtime outbounds
+  when: _panel_version == '3.12.0' or _xui_child != _before[1]
+  block:
+    - ansible.builtin.slurp:
+        src: "{{ _xui_home }}/bin/config.json"
+      register: _regenerated
+    - ansible.builtin.assert:
+        that: (_regenerated.content | b64decode | from_json).outbounds == desired.outbounds

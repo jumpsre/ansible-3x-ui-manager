@@ -1,0 +1,25 @@
+---
+# 订阅不要求 Xray 正在运行。证据缺失、漂移或端口冲突均不得判断为关闭。
+- name: Check subscription independently
+  no_log: true
+  diff: false
+  block:
+    - ansible.builtin.import_role:
+        name: xui_api
+        public: true
+    - ansible.builtin.import_tasks: settings.yml
+    - ansible.builtin.set_fact:
+        _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub] }}"
+        _xui_expected: "{{ ([_xui_web] + ([_xui_sub] if _xui_enabled else [])) | sort }}"
+    - ansible.builtin.import_tasks: sample.yml
+    - ansible.builtin.import_tasks: sample.yml
+    - ansible.builtin.import_tasks: settings.yml
+    - ansible.builtin.assert:
+        that: _initial == [_xui_panel, _xui_enabled, _xui_web, _xui_sub]
+  rescue:
+    - ansible.builtin.fail:
+        msg: 无法判断订阅状态，请检查 API、版本、权限、设置及监听冲突
+      no_log: false
+
+- ansible.builtin.debug:
+    msg: "{{ '已开启，配置与面板监听一致' if _xui_enabled else '已关闭，配置关闭且订阅端口无监听' }}"

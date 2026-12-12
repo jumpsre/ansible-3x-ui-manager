@@ -1,29 +1,45 @@
 ---
-- name: Reject outbound drift
+- name: Require a supported core pair
   ansible.builtin.assert:
-    that: _xui_summary['出口一致']
+    that: _core_version == {'3.4.2':'26.6.27', '3.12.0':'26.11.9'}[_panel_version]
 
+- name: Read editable settings only on apply
+  when: not ansible_check_mode
+  block:
+    - ansible.builtin.import_tasks: template.yml
+    - ansible.builtin.set_fact:
+        _url: "{{ _current.outboundTestUrl }}"
+        _original: "{{ _current }}"
+
+- ansible.builtin.set_fact:
+    _xui_source: "{{ _xui_runtime if ansible_check_mode else _original.xraySetting }}"
 - ansible.builtin.import_tasks: policy.yml
-- ansible.builtin.import_tasks: listeners.yml
+- ansible.builtin.set_fact:
+    _xui_needed: "{{ _xui_candidate != _xui_source }}"
+
+# 旧版热更新不刷新磁盘。只有将旧快照做相同变换即可得到现有模板时才允许空操作。
+- name: Check runtime consistency
+  when: _xui_runtime.outbounds != _xui_source.outbounds
+  block:
+    - ansible.builtin.assert:
+        that: not _xui_needed and _panel_version == '3.4.2'
+    - ansible.builtin.import_tasks: policy.yml
+      vars:
+        _xui_source: "{{ _xui_runtime }}"
+    - ansible.builtin.assert:
+        that: _xui_candidate.outbounds == _xui_source.outbounds
+
+- ansible.builtin.import_role:
+    name: xui_api
+    tasks_from: listeners
   vars:
     owner: "{{ _xui_child }}"
+- ansible.builtin.assert:
+    that: _xui_ports.owned | length > 0
 - ansible.builtin.import_tasks: test.yml
   vars:
     proposed: "{{ _xui_runtime | combine({'outbounds': _xui_candidate.outbounds}) }}"
-
-- ansible.builtin.import_tasks: panel.yml
-- ansible.builtin.import_tasks: core.yml
-- ansible.builtin.import_tasks: snapshot.yml
-- name: Require stable evidence through validation
-  ansible.builtin.assert:
-    that:
-      - _xui_ports.owned | length > 0
-      - _xui_before == [_xui_panel, _xui_child, _xui_binary]
-      - _xui_original == _xui_raw
-      - _xui_runtime == _xui_active
-
-- name: Record plan and exact replacement
-  ansible.builtin.set_fact:
-    _xui_needed: "{{ _xui_candidate != _xui_source }}"
-    _xui_new: "{{ _xui_candidate | to_json(allow_nan=false, ensure_ascii=false) }}"
-    _xui_summary: "{{ _xui_summary | combine({'执行计划': '备份、更新模板并重启' if _xui_candidate != _xui_source else '无需变更'}) }}"
+- ansible.builtin.set_fact:
+    _xui_summary:
+      依据: "{{ '仅运行文件，预估结果' if ansible_check_mode else '持久模板' }}"
+      计划: "{{ '备份并由面板应用' if _xui_needed else '无需变更' }}"

@@ -4,6 +4,10 @@
 {# 26.11.9 会迁移旧策略覆盖 sockopt。只移除相关键，保留其他配置。 #}
 {% set clean = out | dict2items | rejectattr('key','equalto','targetStrategy') | items2dict %}
 {% set settings = out.settings | default({}) | dict2items | rejectattr('key','in',['domainStrategy','targetStrategy']) | items2dict %}
+{# 旧核心在 freedom 内、最终过滤之前解析域名。 #}
+{% if _core_version | default("") == "26.6.27" %}
+{% set settings = settings | combine({"targetStrategy":"ForceIPv4"}) %}
+{% endif %}
 {% set stream = out.streamSettings | default({}) %}
 {% set sock = stream.sockopt | default({}) | combine({'domainStrategy':'ForceIPv4'}) %}
 {# 域名策略不处理字面量，首条最终规则必须拦截 IPv6。 #}
