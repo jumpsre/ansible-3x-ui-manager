@@ -1,15 +1,21 @@
 ---
 - name: 在读取凭据前核对 SSH 主机身份
   ansible.builtin.import_tasks: host_key.yml
-  tags: [ssh_host_key]
+  tags: [ssh_host_key, ssh_login]
 
 - name: 检查控制端目录与密码文件
   ansible.builtin.import_tasks: preflight.yml
+  tags: [ssh_login]
   delegate_to: localhost
   become: false
   vars:
     ansible_connection: local
     ansible_become: false
+
+- name: 单独核对 SSH 登录
+  ansible.builtin.import_tasks: login.yml
+  when: (ansible_connection | default('ssh')) in ['ssh', 'smart', 'ansible.builtin.ssh']
+  tags: [ssh_login]
 
 - name: 在节点只读采集并在内存中解析
   ansible.builtin.import_tasks: parse.yml

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 import yaml
@@ -41,7 +42,10 @@ def test(tmp):
                  ansible_ssh_common_args=f"-F {config}")}}}
     (project / "inventory/local.yml").write_text(yaml.safe_dump(inventory))
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
-    env.update(ANSIBLE_CONFIG=str(project / "ansible.cfg"), ANSIBLE_VARS_ENABLED="")
+    home = tmp / "home"
+    home.mkdir()
+    env.update(HOME=str(home), PATH=str(Path(sys.executable).parent) + os.pathsep + env["PATH"],
+               ANSIBLE_CONFIG=str(project / "ansible.cfg"), ANSIBLE_VARS_ENABLED="")
     env.pop("XUI_VAULT_PASSWORD_FILE", None)
 
     def invoke(*args, ok=True, only=True, plain=False):
@@ -75,6 +79,48 @@ def test(tmp):
     assert "changed=0" in invoke(*fp)
     assert "changed=0" in invoke(plain=True)
     assert "XUI_VAULT_PASSWORD_FILE" in invoke(ok=False, only=False)
+    # 验证同一 SSH 清单的登录阶段。握手仍走管道内 sshd，登录替身绝不访问网络。
+    key = home / ".config/ansible/vault_pass"
+    key.parent.mkdir(parents=True)
+    key.write_text("synthetic-key")
+    key.chmod(0o600)
+    vault = group / "vault.yml"
+    vault.write_text("vault_ssh_password: THIS_VAULT_MUST_NEVER_BE_READ\n")
+    subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, vault],
+                   cwd=project, env=env, check=True)
+    client = tmp / "test-ssh"
+    client.write_text(f"""#!{sys.executable}
+import os, sys
+from pathlib import Path
+args = sys.argv[1:]
+if "-G" in args or "-NT" in args:
+    os.execvp("ssh", ["ssh", *args])
+assert args[-1].strip() == "true"
+assert 'User="fixture"' in args and "Port=32023" in args
+assert "ControlPath=none" in args and "StrictHostKeyChecking=yes" in args
+assert "PasswordAuthentication=no" not in args and "BatchMode=yes" not in args
+assert os.environ.get("SSH_ASKPASS_REQUIRE") == "force"
+with Path({str(tmp / "attempts")!r}).open("a") as f:
+    f.write("1")
+error = Path({str(tmp / "error")!r}).read_text()
+if error:
+    print("private-proxy-marker " + error, file=sys.stderr)
+    sys.exit(255)
+""")
+    client.chmod(0o700)
+    inventory["xui"]["hosts"]["selected"].update(ansible_user="fixture", ansible_become=True,
+                                                  ansible_ssh_executable=str(client))
+    (project / "inventory/local.yml").write_text(yaml.safe_dump(inventory))
+    for n, (error, message) in enumerate([
+        ("Permission denied (publickey,password)", "SSH 身份认证失败"),
+        ("Host key verification failed", "SSH 主机密钥校验失败"),
+        ("Connection timed out", "SSH 连接中断"),
+        ("", "SSH 无提权登录成功"),
+    ], 1):
+        (tmp / "error").write_text(error)
+        assert message in invoke("--check", "-b", "--tags", "ssh_login", "--vault-password-file",
+                                 str(key), ok=not error, only=False)
+        assert (tmp / "attempts").read_text() == "1" * n
     assert "主机密钥冲突" in invoke("-e", "xui_import_host_key=" + rotate("replacement"), ok=False)
     assert known.read_bytes() == saved
     proxy.write_text("#!/bin/sh\nexit 1\n")

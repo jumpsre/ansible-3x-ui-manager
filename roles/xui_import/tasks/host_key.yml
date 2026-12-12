@@ -34,5 +34,5 @@
   ansible.builtin.include_tasks:
     file: handshake.yml
     apply:
-      tags: [ssh_host_key]
+      tags: [ssh_host_key, ssh_login]
   when: (ansible_connection | default('ssh')) in ['ssh', 'smart', 'ansible.builtin.ssh']

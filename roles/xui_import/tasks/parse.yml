@@ -7,14 +7,38 @@
     get_attributes: false
     get_mime: false
   register: _import_source
-  failed_when: >-
-    not (_import_source.stat.isreg | default(false)) or
-    not 0 < _import_source.stat.size <= 65536
+  ignore_unreachable: true
+  failed_when: false
+
+- name: 报告登录后的文件预检结果
+  ansible.builtin.assert:
+    that:
+      - _import_source.stat.isreg | default(false)
+      - 0 < _import_source.stat.size <= 65536
+    fail_msg: >-
+      {% if _import_source.unreachable | default(false) %}
+      文件预检时连接中断，请核对 SSH 和代理；本次未读取安装结果。
+      {% elif (_import_source.msg | default('')) is search('(?i)sudo|become|escalation|privilege') %}
+      远端提权失败，请核对 sudo 授权，需密码时使用 -b -K。
+      {% elif _import_source.stat is not defined %}
+      无法获取远端文件信息，请核对远端 Python、sudo 授权及目录访问权限。
+      {% else %}
+      安装结果须是 1 至 65536 字节的普通文件，请核对 xui_install_result 和读取权限。
+      {% endif %}
+  no_log: false
 
 - name: 只读取安装结果内容
   ansible.builtin.slurp:
     src: "{{ xui_install_result }}"
   register: _import_raw
+  ignore_unreachable: true
+  failed_when: false
+
+- name: 确认安装结果已读取
+  ansible.builtin.assert:
+    that: _import_raw.content is defined
+    fail_msg: 读取安装结果失败，请核对连接、sudo 授权和文件读取权限
+  no_log: false
 
 - name: 筛选指定键并保留所有重复项
   vars:

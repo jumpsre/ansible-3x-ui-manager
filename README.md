@@ -72,13 +72,14 @@ ansible-playbook -i inventory/local.yml manage.yml --limit stable -b -K -e xui_a
 
 单独运行 `import.yml` 才会调用 `xui_import`。它通过已有 SSH 连接读取每台选中节点的 `/etc/x-ui/install-result.env`，在控制端生成 `inventory/host_vars/<inventory_hostname>.yml`。它不写节点、不访问 API、不验证令牌是否有效。原有两个入口不会自动导入。也可跳过导入，按下一节手工维护 Vault。
 
-在可信的控制端准备仓库外的 Vault 密码文件。使用规范绝对路径，文件须由当前用户持有、无符号链接或其它硬链接、权限 0400 或 0600，内容是单行无空格可打印 ASCII 密码。已有密码文件直接指定路径。仅首次新建时可在私有目录中运行下列命令，妥善备份密码。
+仅当控制端未设置 `XUI_VAULT_PASSWORD_FILE` 时，导入使用当前用户的 `~/.config/ansible/vault_pass`。已有该文件即可继续。使用其它密码文件时，显式指定其规范绝对路径，例如保留旧约定的 `export XUI_VAULT_PASSWORD_FILE="$HOME/.config/xui-manager/vault-pass"`。显式空值、相对路径、缺失或不安全的文件都会停止导入。要恢复默认选择可执行 `unset XUI_VAULT_PASSWORD_FILE`。
+
+两种路径均须位于可信控制端的仓库外，路径各级不含符号链接。文件须由当前用户持有、权限 0400 或 0600、没有其它硬链接、大小 1 至 4096 字节，内容为单行无空格可打印 ASCII 密码。请使用与已有密文匹配的密码。仅首次建立全新 Vault 时，在私有目录中创建并备份密码：
 
 ```sh
 umask 077
-mkdir -p "$HOME/.config/xui-manager"
-export XUI_VAULT_PASSWORD_FILE="$HOME/.config/xui-manager/vault-pass"
-(set -C && openssl rand -hex 32 > "$XUI_VAULT_PASSWORD_FILE")
+mkdir -p "$HOME/.config/ansible"
+(set -C && openssl rand -hex 32 > "$HOME/.config/ansible/vault_pass")
 ```
 
 使用前述 `inventory/local.yml`，把 SSH 参数写在该清单或 SSH 配置中。**仅在导入时**设置 `ANSIBLE_VARS_ENABLED=''`，防止 Ansible 在角色校验前自动加载已有 host_vars、group_vars 或跟随其中的链接。省略 `--limit` 将选择整个 xui 组。按节点读取权限决定是否需要 `-b -K`，控制端写入不提权。
@@ -88,19 +89,24 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --lim
 ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 -b -K --check
 ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 -b -K
 # 导入后正常加载 host_vars，离线检查清单结构
-ansible-inventory -i inventory/local.yml --vault-password-file "$XUI_VAULT_PASSWORD_FILE" --graph
+ansible-inventory -i inventory/local.yml --vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}" --graph
 ```
 
 ### 可选：导入时复用全局 SSH 连接设置
 
-如果端口、代理和登录密码由已有的全局组变量提供，禁用变量插件后单独使用 `local.yml` 会丢失这些设置。可在仓库根目录按以下顺序指定两个清单。先按上文设置 `XUI_VAULT_PASSWORD_FILE`。以下预演会连接选定节点，先核对 SSH 主机身份，再读取 SSH Vault 和远端安装结果。
+如果端口、代理和登录密码由已有的全局组变量提供，禁用变量插件后单独使用 `local.yml` 会丢失这些设置。以下命令适用于 hk02 的 SSH 组变量 Vault 与导入输出共用密码文件的情况。`--vault-password-file` 由 Ansible 在角色预检前读取，请先确认所指文件可信且满足上文的路径和权限要求。若使用不同的密码，将每条命令中的 `--vault-password-file "$vault_file"` 换为 `--ask-vault-pass`，按提示提供 **SSH 组变量 Vault** 的密码。输出文件仍使用上文的控制端密码文件。
 
 ```sh
+vault_file="${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"
 ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml \
-  --limit ui01 --ask-vault-pass -b -K --check
+  --limit hk02 --tags ssh_login --check --vault-password-file "$vault_file"
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml \
+  --limit hk02 --check -b -K --vault-password-file "$vault_file"
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml \
+  --limit hk02 -b -K --vault-password-file "$vault_file"
 ```
 
-- `--ask-vault-pass` 用于解密 SSH 组变量，`XUI_VAULT_PASSWORD_FILE` 用于核对和加密输出，两者可以不同。共用同一密码时可把 `--ask-vault-pass` 换成 `--vault-password-file "$XUI_VAULT_PASSWORD_FILE"`。仅 sudo 需要 `-K`。核对预演后去掉 `--check` 才会写入。
+- `ssh_login` 先核对主机密钥，再通过 Ansible 的 SSH 认证执行一次无提权的 `true`，无需远端 Python 或 sudo，也不读取安装结果。预演同样执行。它与正常导入使用相同的登录用户、端口、代理和认证配置。正常导入已包含该检查，排障时才需单独执行。严格主机密钥验证和禁用连接复用适用于两阶段；仅主机密钥握手强制禁用身份认证。登录失败后停止该主机的导入。先处理报告的主机信任、认证、控制端依赖或网络类别。若登录成功而后续采集失败，再检查远端 Python、文件路径及读取权限。按需使用 `-b`，仅 sudo 需要密码时加 `-K`。
 - 仅在信任以下两个普通文件及其所在目录时使用。路径不得含符号链接。只提取 `inventory/group_vars/all/main.yml` 的 `ansible_port`（整数）和 `ansible_ssh_common_args`（静态字符串，可为空）及整文件加密的 `inventory/group_vars/all/vault.yml` 的 `vault_ssh_password`（非空字符串）。代理命令在控制端执行，勿在参数中放密码。清单启用严格主机密钥检查并禁用连接复用，请勿覆盖这些保护。
 - `import_ssh.yml` 仅供 `import.yml` 使用。它为 `xui` 添加父组，保留 `xui`、子组和主机在清单中指定的覆盖值，仍要求上述两个文件完整。登录用户由清单或 SSH 配置提供。不要用 `-e @文件` 整体加载组变量，这会覆盖主机设置和提权选项。仅用密钥认证时可用上文单清单入口。
 - 仍须在启动前设置 `ANSIBLE_VARS_ENABLED=''`。角色内检查无法阻止启动时的自动加载。不会自动读取其它组变量或已有 host_vars 作为连接设置。路径以剧本目录为准，输出仍在 `inventory/host_vars/`。
@@ -129,8 +135,8 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 - 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。
 - `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与该值一致（忽略末尾斜杠）。`xui_api_base_path` 保留该值，须以斜杠开头，每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
 - 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接和 `link` 命令的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
-- 仅暂存密文并用硬链接原子创建。解密后 YAML 文本完全相同则不变，已有其它内容、同名目录、无扩展名文件、.yaml、.json 或链接均报错保留。出现冲突时先人工核对，通过 `ansible-vault edit` 维护，或将旧文件安全移出变量目录后重新导入。失败节点不会回滚其它节点。后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "$XUI_VAULT_PASSWORD_FILE"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
-- 在上述 pyenv 环境运行 `python tests/import_smoke.py` 即可离线验证，测试只在临时目录中使用合成数据。
+- 仅暂存密文并用硬链接原子创建。解密后 YAML 文本完全相同则不变，已有其它内容、同名目录、无扩展名文件、.yaml、.json 或链接均报错保留。出现冲突时先人工核对，通过 `ansible-vault edit` 维护，或将旧文件安全移出变量目录后重新导入。失败节点不会回滚其它节点。后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
+- 在上述 pyenv 环境运行 `python tests/import_smoke.py` 即可离线验证，测试使用隔离的 HOME、临时清单和合成数据。
 
 ## 面板 API 与 Vault
 

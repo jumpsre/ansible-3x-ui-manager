@@ -2,7 +2,9 @@
 _import_dir: "{{ playbook_dir }}/inventory/host_vars"
 _import_stem: "{{ _import_dir }}/{{ inventory_hostname }}"
 _import_file: "{{ _import_stem }}.yml"
-_import_key: "{{ lookup('ansible.builtin.env', 'XUI_VAULT_PASSWORD_FILE') }}"
+_import_explicit_key: "{{ lookup('ansible.builtin.env', 'XUI_VAULT_PASSWORD_FILE', default=undef()) }}"
+_import_key: "{{ _import_explicit_key | default('~/.config/ansible/vault_pass' | expanduser) }}"
+_import_uid: "{{ lookup('ansible.builtin.pipe', 'id -u') | int }}"
 _import_keys: [XUI_ACCESS_URL, XUI_PANEL_PORT, XUI_WEB_BASE_PATH, XUI_API_TOKEN]
 # 仅剥掉成对的外层引号。等号可出现在值内，不解释转义或插值。
 _import_assignment: >-

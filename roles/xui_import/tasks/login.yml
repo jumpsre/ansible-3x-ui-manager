@@ -1,0 +1,36 @@
+---
+- name: 用实际 SSH 登录执行一次无提权的 true
+  ansible.builtin.raw: "true"
+  become: false
+  vars:
+    ansible_become: false
+    ansible_ssh_retries: 0
+    ansible_ssh_executable: "{{ role_path }}/files/login_ssh.py"
+    ansible_ssh_extra_args: >-
+      {{ _import_probe.ssh_extra_args | default('', true) }}
+      --xui-login-executable {{ _import_probe.ssh_executable | default('ssh', true) | quote }}
+  check_mode: false
+  changed_when: false
+  ignore_unreachable: true
+  failed_when: false
+  register: _import_login
+  no_log: true
+
+- name: 报告 SSH 登录结果
+  vars:
+    detail: "{{ (_import_login.msg | default('')) ~ ' ' ~ (_import_login.stderr | default('')) }}"
+  ansible.builtin.assert:
+    that: not (_import_login.unreachable | default(false)) and _import_login.rc | default(-1) == 0
+    success_msg: SSH 无提权登录成功
+    fail_msg: >-
+      {% if _import_login.rc | default(-1) == 81 or detail is search('(?i)host key verification|host identification has changed') %}
+      SSH 主机密钥校验失败，请单独运行 --tags ssh_host_key 核对。
+      {% elif _import_login.rc | default(-1) == 84 or detail is search('(?i)sshpass|ssh_askpass|no askpass') %}
+      控制端 SSH 程序或密码提示程序不可用，请核对可执行文件及密码传递方式。
+      {% elif _import_login.rc | default(-1) == 82 or detail is search('(?i)permission denied|authentication fail|too many authentication|incorrect .*password') %}
+      SSH 身份认证失败，请核对清单登录用户、密码或私钥、BatchMode 及服务端允许的认证方式。
+      {% elif _import_login.rc | default(-1) == 83 or detail is search('(?i)timed out|refused|reset|closed|proxy|resolve|no route') %}
+      SSH 连接中断或无法建立，请核对代理、地址、端口及网络。
+      {% else %}
+      SSH 无提权登录测试失败，请核对控制端 SSH 配置、登录用户及远端 shell 是否允许执行 true。
+      {% endif %}

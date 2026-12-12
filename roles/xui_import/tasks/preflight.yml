@@ -8,16 +8,42 @@
       - groups.all | map('lower') | select('equalto', inventory_hostname | lower) | length == 1
     fail_msg: 主机别名不适合作为唯一的变量文件名
 
-- name: 拒绝符号链接、仓库内密码和其它同名变量
+- name: 检查控制端密码路径设置
   ansible.builtin.assert:
-    that:
-      - _import_key is abs
-      - _import_key == _import_key | realpath
-      - not _import_key.startswith(playbook_dir ~ '/')
-      - _import_dir == _import_dir | realpath
-      - _import_file is not link
-      - item is not link and item is not exists
-    fail_msg: 请检查 XUI_VAULT_PASSWORD_FILE 绝对路径、符号链接和同名 host_vars 冲突
+    that: _import_key | length > 0
+    fail_msg: XUI_VAULT_PASSWORD_FILE 已设置为空，请指定规范绝对路径或取消设置以使用默认文件
+
+- name: 要求控制端密码路径为绝对路径
+  ansible.builtin.assert:
+    that: _import_key is abs
+    fail_msg: 密码文件必须使用控制端绝对路径，请检查 XUI_VAULT_PASSWORD_FILE
+
+- name: 拒绝链接和非规范密码路径
+  ansible.builtin.assert:
+    that: _import_key == _import_key | realpath
+    fail_msg: 密码路径含符号链接或非规范路径分量，请指定实际文件的规范绝对路径
+
+- name: 拒绝仓库内的密码文件
+  ansible.builtin.assert:
+    that: _import_key != playbook_dir and not _import_key.startswith(playbook_dir ~ '/')
+    fail_msg: 密码文件必须位于仓库外
+
+- name: 检查密码文件是否存在
+  ansible.builtin.assert:
+    that: _import_key is exists
+    fail_msg: >-
+      {{ 'XUI_VAULT_PASSWORD_FILE 指定的文件不存在或无法访问' if _import_explicit_key is defined
+         else '未设置 XUI_VAULT_PASSWORD_FILE，控制端默认文件 ~/.config/ansible/vault_pass 不存在或无法访问' }}
+
+- name: 拒绝输出目录或目标文件的符号链接
+  ansible.builtin.assert:
+    that: _import_dir == _import_dir | realpath and _import_file is not link
+    fail_msg: inventory/host_vars 路径或目标 .yml 文件含符号链接
+
+- name: 检查其它同名变量文件或目录
+  ansible.builtin.assert:
+    that: item is not link and item is not exists
+    fail_msg: "同名 host_vars 冲突，请人工核对 {{ item }}"
   loop: "{{ [_import_stem, _import_stem ~ '.yaml', _import_stem ~ '.json'] }}"
 
 - name: 检查控制端文件类型、所有者和权限
@@ -31,21 +57,26 @@
   register: _import_stats
   no_log: true
 
-- name: 要求私有目录、私有密码文件和安全的已有文件
+- name: 要求密码文件归当前用户独占
   vars:
-    controller_uid: "{{ lookup('ansible.builtin.pipe', 'id -u') | int }}"
-    parent: "{{ _import_stats.results[0].stat }}"
-    directory: "{{ _import_stats.results[1].stat }}"
-    target: "{{ _import_stats.results[2].stat }}"
     key: "{{ _import_stats.results[3].stat }}"
   ansible.builtin.assert:
     that:
-      - parent.isdir and parent.uid == controller_uid and not parent.wgrp and not parent.woth
-      - not directory.exists or (directory.isdir and directory.uid == controller_uid and directory.mode == '0700')
-      - not target.exists or (target.isreg and target.uid == controller_uid and target.mode == '0600' and target.nlink == 1)
-      - key.exists and key.isreg and key.uid == controller_uid and key.mode in ['0400', '0600'] and key.nlink == 1
+      - key.isreg | default(false) and key.uid == _import_uid and key.mode in ['0400', '0600'] and key.nlink == 1
       - 0 < key.size <= 4096
-    fail_msg: 请检查控制端所有者和权限，host_vars 目录须为 0700，已有文件须为 0600，密码文件须为 0400 或 0600
+    fail_msg: 控制端密码文件须为本人所有的 0400 或 0600 普通文件，只有一个硬链接，大小为 1 至 4096 字节
+
+- name: 检查清单目录与已有输出的所有者和权限
+  vars:
+    parent: "{{ _import_stats.results[0].stat }}"
+    directory: "{{ _import_stats.results[1].stat }}"
+    target: "{{ _import_stats.results[2].stat }}"
+  ansible.builtin.assert:
+    that:
+      - parent.isdir | default(false) and parent.uid == _import_uid and not parent.wgrp and not parent.woth
+      - not directory.exists or (directory.isdir and directory.uid == _import_uid and directory.mode == '0700')
+      - not target.exists or (target.isreg and target.uid == _import_uid and target.mode == '0600' and target.nlink == 1)
+    fail_msg: inventory 须归本人且组和其他人不可写，host_vars 须为本人的 0700 目录，已有 .yml 须为本人的 0600 单硬链接普通文件
 
 - name: 仅为可选 SSH 清单加载连接参数
   ansible.builtin.import_tasks: ssh.yml

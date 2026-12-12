@@ -40,7 +40,12 @@ def test(tmp):
     key.write_text(PASSWORD + "\n")
     key.chmod(0o600)
     env = {k: v for k, v in os.environ.items() if not k.startswith("ANSIBLE_")}
-    env.update(ANSIBLE_CONFIG=str(cfg), XUI_VAULT_PASSWORD_FILE=str(key))
+    home = tmp / "home"
+    default_key = home / ".config/ansible/vault_pass"
+    default_key.parent.mkdir(parents=True)
+    env.update(ANSIBLE_CONFIG=str(cfg), HOME=str(home),
+               PATH=str(Path(sys.executable).parent) + os.pathsep + env["PATH"],
+               XUI_VAULT_PASSWORD_FILE=str(key))
     hosts = {}
 
     def add(name, data):
@@ -97,8 +102,22 @@ def test(tmp):
       no_log: true
 """)
     del env["XUI_VAULT_PASSWORD_FILE"]
-    assert "XUI_VAULT_PASSWORD_FILE" in run("--check", ssh=True, fail=True)
-    env["XUI_VAULT_PASSWORD_FILE"] = str(key)
+    assert "未设置 XUI_VAULT_PASSWORD_FILE" in run("--check", ssh=True, fail=True)
+    default_key.write_text("distinctSyntheticDefaultPassword")
+    default_key.chmod(0o400)
+    for value, message in [("", "已设置为空"), ("relative", "控制端绝对路径"),
+                           (str(tmp / "missing"), "指定的文件不存在"),
+                           (str(project / "bad"), "必须位于仓库外")]:
+        env["XUI_VAULT_PASSWORD_FILE"] = value
+        assert message in run("--check", "--limit", "primary", ssh=True, fail=True)
+    linked = tmp / "key-symlink"
+    linked.symlink_to(key)
+    env["XUI_VAULT_PASSWORD_FILE"] = str(linked)
+    assert "密码路径含符号链接" in run("--check", "--limit", "primary", ssh=True, fail=True)
+    del env["XUI_VAULT_PASSWORD_FILE"]
+    default_key.chmod(0o644)
+    assert "0400 或 0600 普通文件" in run("--check", "--limit", "primary", ssh=True, fail=True)
+    default_key.chmod(0o400)
     assert "--ask-vault-pass" in run("--check", ssh=True, fail=True)
     vault_args = ["--vault-password-file", str(key)]
     vault.rename(tmp / "linked")
@@ -112,6 +131,9 @@ def test(tmp):
     assert sorted(p.name for p in dest.iterdir()) == ["custom.yml", "primary.yml"]
     assert list((project / "host_vars").iterdir()) == [project / "host_vars/primary.yml"]
     assert (project / "host_vars/primary.yml").read_text() == "invalid: ["
+    subprocess.run(["ansible-vault", "view", "--vault-password-file", default_key, dest / "primary.yml"],
+                   cwd=project, env=env, stdout=subprocess.DEVNULL, check=True)
+    env["XUI_VAULT_PASSWORD_FILE"] = str(key)
     shutil.rmtree(dest)
     shutil.rmtree(group.parent)
     shutil.rmtree(project / "host_vars")
@@ -123,6 +145,8 @@ def test(tmp):
     add("excluded", SOURCE)
     selected = ["--limit", "ui1,ui2"]
     run("--syntax-check")
+    assert "安装结果须是" in run("--limit", "ui1", "-e", "xui_install_result=/missing-synthetic-result",
+                                  "--check", fail=True)
     assert "changed=1" in run("--check", *selected)
     assert not dest.exists()
     run(*selected)
@@ -189,7 +213,7 @@ def test(tmp):
     dest.mkdir(mode=0o700)
     (dest / "existing.yaml").write_text("other: true\n")
     (dest / "other").mkdir()
-    run(fail=True)
+    assert "同名 host_vars 冲突" in run(fail=True)
     assert not list(dest.glob("*.yml"))
     shutil.rmtree(dest)
     key.chmod(0o644)
