@@ -1,0 +1,22 @@
+#!/bin/sh
+set -eu
+cd "$XUI_TEST_DIR"
+action=$1
+unit=${3:-$2}
+echo "$action $unit" >> events
+case "$action" in
+  show)
+    echo "LoadState=${MOCK_LOAD:-loaded}"
+    echo "ActiveState=$(cat "$unit")"
+    echo "SubState=mock"
+    ;;
+  start|stop|restart)
+    [ "$unit" != "${MOCK_FAIL:-}" ] || exit 1
+    if [ "$action" = stop ] || [ "$unit" = "${MOCK_STUCK:-}" ]; then
+      echo inactive > "$unit"
+    else
+      echo active > "$unit"
+    fi
+    ;;
+  *) exit 2 ;;
+esac

@@ -1,0 +1,85 @@
+---
+- name: Validate all selected nodes before connecting
+  hosts: xui
+  gather_facts: false
+  any_errors_fatal: true
+  strategy: linear
+  vars:
+    xui_action: status
+    xui_batch: 1
+  tasks:
+    - name: Validate operation, batch size and service unit
+      ansible.builtin.assert:
+        that:
+          - xui_action in ['status', 'start', 'stop', 'restart']
+          - (xui_batch | string) is match('^[1-9][0-9]{0,8}\Z')
+          - (xui_service | default('x-ui')) is string
+          - (xui_service | default('x-ui')) is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')
+        fail_msg: "Expected xui_action=status/start/stop/restart, positive xui_batch (1-9 digits) and a service name such as x-ui.service."
+
+- name: Manage 3x-ui in batches
+  hosts: xui
+  gather_facts: false
+  strategy: linear
+  any_errors_fatal: true
+  serial: "{{ xui_batch | int }}"
+  vars:
+    xui_action: status
+    xui_batch: 1
+    unit: "{{ (xui_service | default('x-ui')) | regex_replace('[.]service$', '') }}.service"
+    xui_query: ['systemctl', 'show', '--property=LoadState,ActiveState,SubState', '{{ unit }}']
+    target_state: "{{ 'inactive' if xui_action == 'stop' else 'active' }}"
+  tasks:
+    - name: Read current unit state even during check mode
+      ansible.builtin.command:
+        argv: "{{ xui_query }}"
+      check_mode: false
+      changed_when: false
+      register: before
+
+    - name: Report current state
+      ansible.builtin.debug:
+        msg: "{{ unit }} {{ before.stdout_lines | join(' ') }}"
+
+    - name: Require a loaded service
+      ansible.builtin.assert:
+        that:
+          - "'LoadState=loaded' in before.stdout_lines"
+          - before.stdout_lines | select('match', '^ActiveState=.+') | list | length == 1
+        fail_msg: "{{ unit }} unavailable on {{ inventory_hostname }}"
+
+    - name: Apply requested change or show the plan
+      when:
+        - xui_action != 'status'
+        - xui_action == 'restart' or ('ActiveState=' ~ target_state) not in before.stdout_lines
+      block:
+        - name: Predict the change without running it
+          ansible.builtin.debug:
+            msg: "Would {{ xui_action }} {{ unit }}"
+          changed_when: true
+          when: ansible_check_mode
+
+        - name: Run systemctl synchronously
+          ansible.builtin.command:
+            argv: ['systemctl', '{{ xui_action }}', '{{ unit }}']
+          changed_when: true
+          when: not ansible_check_mode
+
+    - name: Verify state before advancing to the next batch
+      when: xui_action != 'status' and not ansible_check_mode
+      block:
+        - name: Wait for the requested systemd state
+          ansible.builtin.command:
+            argv: "{{ xui_query }}"
+          register: after
+          changed_when: false
+          until:
+            - after.rc == 0
+            - "'LoadState=loaded' in after.stdout_lines"
+            - "('ActiveState=' ~ target_state) in after.stdout_lines"
+          retries: 5
+          delay: 2
+
+        - name: Report verified state
+          ansible.builtin.debug:
+            msg: "{{ unit }} {{ after.stdout_lines | join(' ') }}"

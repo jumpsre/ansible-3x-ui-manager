@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.retry
+inventory/*
+!inventory/example.yml
+/group_vars/
+/host_vars/
+*.pem
+*.key
+.env
+.vault*

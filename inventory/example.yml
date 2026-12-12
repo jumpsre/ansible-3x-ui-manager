@@ -1,0 +1,18 @@
+all:
+  children:
+    xui:
+      vars:
+        ansible_user: deploy
+        xui_service: x-ui
+      children:
+        canary:
+          hosts:
+            ui01:
+              ansible_host: 192.0.2.11
+        stable:
+          hosts:
+            ui02:
+              ansible_host: 192.0.2.12
+            ui03:
+              ansible_host: 192.0.2.13
+              xui_service: custom-ui.service
