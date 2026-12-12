@@ -32,6 +32,7 @@ def test(tmp):
     inventory.mkdir(parents=True)
     dest = inventory / "host_vars"
     shutil.copy(ROOT / "import.yml", project)
+    shutil.copy(ROOT / "import_ssh.yml", project)
     shutil.copytree(ROOT / "roles/xui_import", project / "roles/xui_import")
     cfg = project / "ansible.cfg"
     cfg.write_text("[defaults]\nretry_files_enabled=False\n")
@@ -49,17 +50,72 @@ def test(tmp):
                            xui_install_result=str(src))
         return src
 
-    def run(*args, fail=False):
+    def run(*args, fail=False, ssh=False, play="import.yml"):
         (inventory / "test.yml").write_text(yaml.safe_dump({"xui": {"hosts": hosts}}))
-        proc = subprocess.run(["ansible-playbook", "-i", "inventory/test.yml", "import.yml",
+        extra = ["-i", "import_ssh.yml"] if ssh else []
+        proc = subprocess.run(["ansible-playbook", *extra, "-i", "inventory/test.yml", play,
                                "--diff", "-vvv", *args], cwd=project, capture_output=True,
                               env=dict(env, ANSIBLE_VARS_ENABLED=""), text=True, timeout=120)
         output = proc.stdout + proc.stderr
-        for secret in (PASSWORD, PATH, TOKEN, "FakeUserMarker", "FakePassMarker", "ui.example"):
+        for secret in (PASSWORD, PATH, TOKEN, "FakeSSHMarker", "FakeUserMarker", "FakePassMarker", "ui.example"):
             assert secret not in output and base64.b64encode(secret.encode()).decode() not in output
         assert not (project / "executed").exists()
         assert (proc.returncode != 0) == fail, output[-1800:]
         return output
+
+    # 可选父组只读取两个受信任文件。损坏的其它变量不得自动加载。
+    group = inventory / "group_vars/all"
+    group.mkdir(parents=True)
+    (group / "main.yml").write_text(yaml.safe_dump(dict(
+        ansible_port=2345, ansible_ssh_common_args="-o ServerAliveInterval=17",
+        ansible_user="wrong", ansible_python_interpreter="/unusable",
+        ansible_become=True, ansible_connection="unusable", unrelated="ignored")))
+    vault = group / "vault.yml"
+    vault.write_text("vault_ssh_password: FakeSSHMarker\nunrelated: ignored\n")
+    subprocess.run(["ansible-vault", "encrypt", "--vault-password-file", key, vault],
+                   cwd=project, env=env, check=True)
+    (group.parent / "xui.yml").write_text("invalid: [")
+    (project / "host_vars").mkdir()
+    (project / "host_vars/primary.yml").write_text("invalid: [")
+    add("primary", SOURCE)
+    add("custom", SOURCE)
+    hosts["custom"].update(ansible_port=3456, ansible_password="custom",
+                           ansible_ssh_common_args="custom")
+    (project / "verify.yml").write_text("""---
+- hosts: xui
+  gather_facts: false
+  roles: [xui_import]
+  tasks:
+    - ansible.builtin.assert:
+        that:
+          - unrelated is undefined
+          - ansible_port == (2345 if inventory_hostname == 'primary' else 3456)
+          - ansible_password == ('FakeSSHMarker' if inventory_hostname == 'primary' else 'custom')
+          - ansible_ssh_common_args == ('-o ServerAliveInterval=17' if inventory_hostname == 'primary' else 'custom')
+          - "'StrictHostKeyChecking=yes' in ansible_ssh_args"
+          - ansible_ssh_host_key_checking
+      no_log: true
+""")
+    del env["XUI_VAULT_PASSWORD_FILE"]
+    assert "XUI_VAULT_PASSWORD_FILE" in run("--check", ssh=True, fail=True)
+    env["XUI_VAULT_PASSWORD_FILE"] = str(key)
+    assert "--ask-vault-pass" in run("--check", ssh=True, fail=True)
+    vault_args = ["--vault-password-file", str(key)]
+    vault.rename(tmp / "linked")
+    vault.symlink_to(tmp / "linked")
+    assert "路径不得含符号链接" in run("--check", *vault_args, ssh=True, fail=True)
+    vault.unlink()
+    (tmp / "linked").rename(vault)
+    assert "changed=1" in run("--check", *vault_args, ssh=True)
+    assert not dest.exists()
+    run(*vault_args, ssh=True, play="verify.yml")
+    assert sorted(p.name for p in dest.iterdir()) == ["custom.yml", "primary.yml"]
+    assert list((project / "host_vars").iterdir()) == [project / "host_vars/primary.yml"]
+    assert (project / "host_vars/primary.yml").read_text() == "invalid: ["
+    shutil.rmtree(dest)
+    shutil.rmtree(group.parent)
+    shutil.rmtree(project / "host_vars")
+    hosts.clear()
 
     first = add("ui1", SOURCE)
     add("ui2", SOURCE.replace("https://ui.example:2053", "http://127.0.0.1")

@@ -1,13 +1,4 @@
 ---
-- name: 校验主机别名并防止大小写冲突
-  ansible.builtin.assert:
-    that:
-      - inventory_hostname is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,249}\Z')
-      - "'..' not in inventory_hostname"
-      - inventory_hostname is not search('(?i)([.]|[.](yml|yaml|json))\Z')
-      - groups.all | map('lower') | select('equalto', inventory_hostname | lower) | length == 1
-    fail_msg: 主机别名不适合作为唯一的变量文件名
-
 - name: 检查控制端目录与密码文件
   ansible.builtin.import_tasks: preflight.yml
   delegate_to: localhost

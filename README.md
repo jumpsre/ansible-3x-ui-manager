@@ -91,6 +91,22 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --lim
 ansible-inventory -i inventory/local.yml --vault-password-file "$XUI_VAULT_PASSWORD_FILE" --graph
 ```
 
+### 可选：导入时复用全局 SSH 连接设置
+
+如果端口、代理和登录密码由已有的全局组变量提供，禁用变量插件后单独使用 `local.yml` 会丢失这些设置。可在仓库根目录按以下顺序指定两个清单。先按上文设置 `XUI_VAULT_PASSWORD_FILE`，通过可信渠道核对目标主机密钥并登记在本机 known_hosts。以下预演会连接选定节点。
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml \
+  --limit ui01 --ask-vault-pass -b -K --check
+```
+
+- `--ask-vault-pass` 用于解密 SSH 组变量，`XUI_VAULT_PASSWORD_FILE` 用于核对和加密输出，两者可以不同。共用同一密码时可把 `--ask-vault-pass` 换成 `--vault-password-file "$XUI_VAULT_PASSWORD_FILE"`。仅 sudo 需要 `-K`。核对预演后去掉 `--check` 才会写入。
+- 仅在信任以下两个普通文件及其所在目录时使用。路径不得含符号链接。只提取 `inventory/group_vars/all/main.yml` 的 `ansible_port`（整数）和 `ansible_ssh_common_args`（静态字符串，可为空）及整文件加密的 `inventory/group_vars/all/vault.yml` 的 `vault_ssh_password`（非空字符串）。代理命令在控制端执行，勿在参数中放密码。清单启用严格主机密钥检查并禁用连接复用，请勿覆盖这些保护。
+- `import_ssh.yml` 仅供 `import.yml` 使用。它为 `xui` 添加父组，保留 `xui`、子组和主机在清单中指定的覆盖值，仍要求上述两个文件完整。登录用户由清单或 SSH 配置提供。不要用 `-e @文件` 整体加载组变量，这会覆盖主机设置和提权选项。仅用密钥认证时可用上文单清单入口。
+- 仍须在启动前设置 `ANSIBLE_VARS_ENABLED=''`。角色内检查无法阻止启动时的自动加载。不会自动读取其它组变量或已有 host_vars 作为连接设置。路径以剧本目录为准，输出仍在 `inventory/host_vars/`。
+
+### 导入校验与输出
+
 - 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。
 - `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与该值一致（忽略末尾斜杠）。`xui_api_base_path` 保留该值，须以斜杠开头，每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
 - 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接和 `link` 命令的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。

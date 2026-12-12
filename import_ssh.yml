@@ -1,0 +1,12 @@
+---
+# 仅和 import.yml 配合使用。预检通过后才读取连接参数，xui 及其主机可以覆盖。
+xui_import_ssh:
+  children:
+    xui: {}
+  vars:
+    ansible_port: "{{ _import_ssh.port }}"
+    ansible_ssh_common_args: "{{ _import_ssh.common_args }}"
+    ansible_password: "{{ _import_ssh.password }}"
+    ansible_ssh_args: -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -S none
+    ansible_ssh_host_key_checking: true
+    ansible_ssh_retries: 0

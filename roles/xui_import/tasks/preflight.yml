@@ -1,4 +1,13 @@
 ---
+- name: 校验主机别名并防止大小写冲突
+  ansible.builtin.assert:
+    that:
+      - inventory_hostname is match('^[A-Za-z0-9_][A-Za-z0-9_.-]{0,249}\Z')
+      - "'..' not in inventory_hostname"
+      - inventory_hostname is not search('(?i)([.]|[.](yml|yaml|json))\Z')
+      - groups.all | map('lower') | select('equalto', inventory_hostname | lower) | length == 1
+    fail_msg: 主机别名不适合作为唯一的变量文件名
+
 - name: 拒绝符号链接、仓库内密码和其它同名变量
   ansible.builtin.assert:
     that:
@@ -37,3 +46,7 @@
       - key.exists and key.isreg and key.uid == controller_uid and key.mode in ['0400', '0600'] and key.nlink == 1
       - 0 < key.size <= 4096
     fail_msg: 请检查控制端所有者和权限，host_vars 目录须为 0700，已有文件须为 0600，密码文件须为 0400 或 0600
+
+- name: 仅为可选 SSH 清单加载连接参数
+  ansible.builtin.import_tasks: ssh.yml
+  when: inventory_hostname in groups.get('xui_import_ssh', [])
