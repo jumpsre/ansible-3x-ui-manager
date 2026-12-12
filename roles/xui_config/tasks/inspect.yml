@@ -1,21 +1,29 @@
 ---
 # getConfigJson 构建配置时会结算流量，xray/ 会修复嵌套模板。只读路径避开二者。
-- ansible.builtin.import_role:
+- name: 核对本机面板进程
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: panel
-- ansible.builtin.import_tasks: core.yml
-- ansible.builtin.set_fact:
+- name: 核对核心进程
+  ansible.builtin.import_tasks: core.yml
+- name: 记录进程和版本快照
+  ansible.builtin.set_fact:
     _before: "{{ [_xui_panel, _xui_child, _xui_binary, _panel_version, _core_version] }}"
-- ansible.builtin.slurp:
+- name: 读取运行配置文件
+  ansible.builtin.slurp:
     src: "{{ _xui_home }}/bin/config.json"
   register: _disk
-- ansible.builtin.set_fact:
+- name: 解析运行配置
+  ansible.builtin.set_fact:
     _xui_runtime: "{{ _disk.content | b64decode | from_json }}"
-- ansible.builtin.assert:
+- name: 校验核心运行状态和出口配置
+  ansible.builtin.assert:
+    fail_msg: "核心未运行或出口配置无效"
     that:
       - _core_state == 'running'
       - _xui_runtime.outbounds | type_debug == 'list'
       - _xui_runtime.outbounds | reject('mapping') | length == 0
       - _xui_runtime.outbounds | rejectattr('protocol','string') | length == 0
-- ansible.builtin.set_fact:
+- name: 汇总运行配置统计
+  ansible.builtin.set_fact:
     _xui_summary: "{{ _xui_summary | combine({'运行文件': lookup('template','stats.json.j2', template_vars={'config': _xui_runtime}) | from_json, '持久模板': '只读阶段未查询'}) }}"

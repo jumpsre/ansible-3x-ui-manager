@@ -1,12 +1,14 @@
 ---
-- ansible.builtin.import_role:
+- name: 采集面板监听端口
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: listeners
   vars:
     owner: "{{ _xui_panel }}"
 
-- name: Require exact listener ownership and no subscription conflict
+- name: 核对监听端口归属并排查订阅端口冲突
   ansible.builtin.assert:
+    fail_msg: "监听端口与面板设置不符或订阅端口存在冲突"
     that:
       - _xui_ports.owned == _xui_expected
       - _xui_ports.all | select("equalto", _xui_sub | int) | list | length == (1 if _xui_enabled else 0)

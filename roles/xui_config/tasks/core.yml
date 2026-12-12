@@ -1,6 +1,6 @@
 ---
 # Go 的任一线程都可能派生核心，不能只读主线程的 children。
-- name: Read children of all panel threads
+- name: 读取面板各线程的子进程列表
   ansible.builtin.command:
     argv: [find, "{{ _xui_panel }}/task", -name, children, -exec, cat, '{}', '+']
   register: _xui_children
@@ -10,7 +10,7 @@
   delay: 1
   until: _xui_children.rc == 0 and _xui_children.stdout | trim | length > 0
 
-- name: Resolve child executables
+- name: 查找子进程的可执行文件
   ansible.builtin.command:
     argv: [readlink, "{{ _xui_proc }}/{{ item }}/exe"]
   loop: "{{ _xui_children.stdout.split() | unique }}"
@@ -18,7 +18,7 @@
   check_mode: false
   changed_when: false
 
-- name: Require a unique bundled Xray
+- name: 确认面板仅运行一个内置 Xray 进程
   vars:
     matches: "{{ _xui_exes.results | selectattr('stdout', 'match', '^' ~ (_xui_home | regex_escape) ~ '/bin/xray-linux-[^/]+$') | list }}"
   ansible.builtin.set_fact:
@@ -26,7 +26,7 @@
     _xui_binary: "{{ matches[0].stdout }}"
   failed_when: matches | length != 1
 
-- name: Read Xray launch arguments and directory
+- name: 读取 Xray 启动参数和工作目录
   ansible.builtin.command:
     argv: "{{ item }}"
   loop:
@@ -36,10 +36,11 @@
   check_mode: false
   changed_when: false
 
-- name: Require standard runtime path
+- name: 核对 Xray 启动参数和运行路径
   vars:
     launch_args: '{{ _xui_launch.results[0].stdout.split(_xui_nul) }}'
   ansible.builtin.assert:
+    fail_msg: "Xray 启动参数或运行路径不符合要求"
     that:
       - _xui_launch.results[1].stdout == _xui_home
       - launch_args | length == 4 and launch_args[1] == '-c' and launch_args[3] == ''

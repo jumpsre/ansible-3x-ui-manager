@@ -1,5 +1,5 @@
 ---
-- name: Inspect 3x-ui or explicitly enforce IPv4
+- name: 检查 3x-ui 配置、检测订阅或应用 IPv4 策略
   hosts: xui
   gather_facts: false
   strategy: linear

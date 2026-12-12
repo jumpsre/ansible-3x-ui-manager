@@ -1,41 +1,50 @@
 ---
-- ansible.builtin.import_tasks: validate.yml
-- ansible.builtin.include_role:
+- name: 校验配置操作参数
+  ansible.builtin.import_tasks: validate.yml
+- name: 检测订阅状态
+  ansible.builtin.include_role:
     name: xui_subscription
   when: xui_operation == 'subscription'
 
-- name: Protect API results and configuration
+- name: 安全读取并处理面板配置
   when: xui_operation != 'subscription'
   no_log: true
   diff: false
   block:
-    - ansible.builtin.import_role:
+    - name: 校验面板连接并查询状态
+      ansible.builtin.import_role:
         name: xui_api
         public: true
-    - ansible.builtin.set_fact:
-        _xui_summary: "{{ {'面板版本': _panel_version, '核心状态': _core_state} }}"
-    - ansible.builtin.include_tasks: inspect.yml
+    - name: 汇总面板版本和核心状态
+      ansible.builtin.set_fact:
+        _xui_summary: "{{ {'面板版本': _panel_version, '核心状态': {'running': '运行中', 'stop': '已停止', 'error': '异常'}[_core_state]} }}"
+    - name: 检查运行配置
+      ansible.builtin.include_tasks: inspect.yml
       when: xui_operation != 'status'
-    - ansible.builtin.include_tasks: plan.yml
+    - name: 制定 IPv4 变更计划
+      ansible.builtin.include_tasks: plan.yml
       when: xui_operation == 'ipv4'
-    - ansible.builtin.include_tasks: save.yml
+    - name: 保存导出文件或备份
+      ansible.builtin.include_tasks: save.yml
       when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
   rescue:
-    - ansible.builtin.fail:
+    - name: 报告配置处理失败
+      ansible.builtin.fail:
         msg: "读取、校验或备份失败（{{ ansible_failed_task.name }}），请检查 API、版本、权限和配置"
       no_log: false
 
-- name: Report safe evidence or preview
+- name: 显示检查结果或变更计划
   ansible.builtin.debug:
     msg: "{{ _xui_summary }}"
   when: xui_operation != 'subscription'
   changed_when: ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
 
-- name: Report private file location
+- name: 显示节点上的文件路径
   ansible.builtin.debug:
     msg: "{{ '节点备份' if xui_operation == 'ipv4' else '节点文件' }} {{ _xui_saved.path }}"
   when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
   changed_when: xui_operation == 'export'
 
-- ansible.builtin.include_tasks: apply.yml
+- name: 应用 IPv4 变更并复核
+  ansible.builtin.include_tasks: apply.yml
   when: xui_operation == 'ipv4' and not ansible_check_mode and _xui_needed

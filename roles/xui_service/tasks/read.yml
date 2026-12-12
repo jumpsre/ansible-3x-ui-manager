@@ -1,18 +1,21 @@
 ---
-- name: Read current unit state even during check mode
+- name: 读取当前服务状态
   ansible.builtin.command:
     argv: "{{ _xui_service_query }}"
   check_mode: false
   changed_when: false
   register: _xui_service_before
 
-- name: Report current state
+- name: 显示当前服务状态
+  vars:
+    _xui_state_lines: "{{ _xui_service_before.stdout_lines }}"
   ansible.builtin.debug:
-    msg: "{{ _xui_service_unit }} {{ _xui_service_before.stdout_lines | join(' ') }}"
+    msg: "{{ _xui_service_summary }}"
 
-- name: Require a loaded service
+- name: 确认服务已加载且状态可读
   ansible.builtin.assert:
+    fail_msg: "{{ inventory_hostname }} 上的 {{ _xui_service_unit }} 未加载或状态不可读"
+    success_msg: 校验通过
     that:
       - "'LoadState=loaded' in _xui_service_before.stdout_lines"
       - _xui_service_before.stdout_lines | select('match', '^ActiveState=.+') | list | length == 1
-    fail_msg: "{{ _xui_service_unit }} unavailable on {{ inventory_hostname }}"

@@ -1,6 +1,8 @@
 ---
-- name: Check operation and unit
+- name: 校验配置操作和服务名称
   ansible.builtin.assert:
+    fail_msg: "xui_operation 必须是 status、inspect、export、ipv4 或 subscription，xui_service 应为有效的服务名，如 x-ui.service"
+    success_msg: 校验通过
     that:
       - xui_operation in ['status', 'inspect', 'export', 'ipv4', 'subscription']
       - xui_service is string

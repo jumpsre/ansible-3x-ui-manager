@@ -1,16 +1,18 @@
 ---
-- ansible.builtin.import_tasks: request.yml
+- name: 请求面板状态
+  ansible.builtin.import_tasks: request.yml
   vars:
     _endpoint: server/status
 
-- name: Check supported panel status
+- name: 校验面板版本和核心状态
   ansible.builtin.assert:
+    fail_msg: "不支持该面板版本或核心状态"
     that:
       - _response.json.obj.panelVersion in ['3.4.2','3.12.0']
       - _response.json.obj.xray.state in ['running','stop','error']
   no_log: true
 
-- name: Keep only version and process state
+- name: 提取面板版本、核心版本和运行状态
   ansible.builtin.set_fact:
     _panel_version: "{{ _response.json.obj.panelVersion }}"
     _core_version: "{{ _response.json.obj.xray.version }}"

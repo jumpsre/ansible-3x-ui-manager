@@ -1,5 +1,5 @@
 ---
-- name: Validate all selected nodes before connecting
+- name: 连接前校验所有选中节点的参数
   hosts: xui
   gather_facts: false
   any_errors_fatal: true
@@ -9,12 +9,12 @@
     xui_batch: 1
   # 分批前先校验全部选中节点，避免后续批次的参数错误导致部分变更。
   tasks:
-    - name: Validate service inputs across all batches
+    - name: 校验各批次的服务参数
       ansible.builtin.import_role:
         name: xui_service
         tasks_from: validate
 
-- name: Manage 3x-ui in batches
+- name: 分批管理 3x-ui 服务
   hosts: xui
   gather_facts: false
   strategy: linear

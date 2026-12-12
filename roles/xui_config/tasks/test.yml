@@ -1,5 +1,5 @@
 ---
-- name: Check bundled core version
+- name: 核对内置核心版本
   ansible.builtin.command:
     argv: ["{{ _xui_binary }}", version]
     chdir: "{{ _xui_home }}"
@@ -9,7 +9,7 @@
   failed_when: _xui_version.rc != 0 or _xui_version.stdout.split()[:2] != ['Xray',_core_version]
   timeout: 45
 
-- name: Validate full runtime through stdin
+- name: 通过标准输入校验完整运行配置
   ansible.builtin.command:
     argv: ["{{ _xui_binary }}", run, -test, -format, json, -c, 'stdin:']
     chdir: "{{ _xui_home }}"

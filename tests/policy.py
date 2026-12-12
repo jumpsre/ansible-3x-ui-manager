@@ -28,7 +28,7 @@ def enforce(config, ok=True):
         assert (result.returncode == 0) == ok, (config, result.stdout, result.stderr)
         if ok:
             return json.loads(dest.read_text())
-        assert "Assertion failed" in result.stdout, result.stdout
+        assert "出口策略校验失败" in result.stdout, result.stdout
 
 
 if __name__ == "__main__":

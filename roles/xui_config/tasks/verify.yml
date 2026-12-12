@@ -1,31 +1,42 @@
 ---
-- ansible.builtin.import_tasks: template.yml
-- name: Verify complete settings and preserved URL
+- name: 回读持久模板
+  ansible.builtin.import_tasks: template.yml
+- name: 核对完整配置并确认测试地址未变
   ansible.builtin.assert:
+    fail_msg: "配置或测试地址与预期不符"
     that: "_current == _original | combine({'xraySetting': desired})"
-- ansible.builtin.import_role:
+- name: 复查面板状态
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: status
-- ansible.builtin.import_role:
+- name: 复查面板进程
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: panel
-- ansible.builtin.import_tasks: core.yml
-- ansible.builtin.import_role:
+- name: 复查核心进程
+  ansible.builtin.import_tasks: core.yml
+- name: 复查核心监听端口
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: listeners
   vars:
     owner: "{{ _xui_child }}"
-- ansible.builtin.assert:
+- name: 确认核心运行正常且面板、核心版本和路径未变
+  ansible.builtin.assert:
+    fail_msg: "核心状态、监听端口或进程信息与预期不符"
     that:
       - _core_state == 'running' and _xui_ports.owned | length > 0
       - '[_xui_panel, _xui_binary, _panel_version, _core_version] == [_before[0], _before[2], _before[3], _before[4]]'
 
 # 新版热更新应刷新磁盘，旧版仅在进程重启后要求运行文件同步。
-- name: Verify regenerated runtime outbounds
+- name: 核对重新生成的运行配置
   when: _panel_version == '3.12.0' or _xui_child != _before[1]
   block:
-    - ansible.builtin.slurp:
+    - name: 读取重新生成的运行文件
+      ansible.builtin.slurp:
         src: "{{ _xui_home }}/bin/config.json"
       register: _regenerated
-    - ansible.builtin.assert:
+    - name: 确认运行文件中的出口与目标配置一致
+      ansible.builtin.assert:
+        fail_msg: "运行文件中的出口与目标配置不一致"
         that: (_regenerated.content | b64decode | from_json).outbounds == desired.outbounds

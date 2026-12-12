@@ -2,3 +2,18 @@
 _xui_service_unit: "{{ xui_service | regex_replace('[.]service$', '') }}.service"
 _xui_service_query: ['systemctl', 'show', '--property=LoadState,ActiveState,SubState', '{{ _xui_service_unit }}']
 _xui_service_target_state: "{{ 'inactive' if xui_action == 'stop' else 'active' }}"
+# 仅用于展示，判断服务状态仍以 systemctl 的原始字段为准。
+_xui_service_states:
+  active: 已激活
+  inactive: 未激活
+  failed: 运行失败
+  activating: 正在启动
+  deactivating: 正在停止
+  reloading: 正在重新加载
+  refreshing: 正在刷新
+  maintenance: 维护中
+_xui_active_state: >-
+  {{ _xui_state_lines | select('match', '^ActiveState=') | first | default('') | regex_replace('^ActiveState=', '') }}
+_xui_service_summary: >-
+  {{ _xui_service_unit }} {{ _xui_service_states.get(_xui_active_state, '状态未知') }}
+  （{{ _xui_state_lines | join(' ') }}）

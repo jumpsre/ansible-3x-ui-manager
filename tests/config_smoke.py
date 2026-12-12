@@ -64,6 +64,7 @@ version = "3.12.0"
 core = "26.11.9"
 settings = dict(subEnable=True, subPort=2096, webPort=2053)
 mode = ""
+core_state = "running"
 saved = original
 
 
@@ -87,7 +88,7 @@ class Panel(BaseHTTPRequestHandler):
             return
         if endpoint == "server/status":
             assert self.command == "GET"
-            obj = dict(panelVersion=version, xray=dict(version=core, state="running"))
+            obj = dict(panelVersion=version, xray=dict(version=core, state=core_state))
         elif endpoint == "setting/all":
             obj = settings
         elif endpoint == "xray/":
@@ -181,7 +182,10 @@ print(20 if sys.argv[1] == "show" else "active")
         run("status", ok=False, check=True)
         assert not events
     inventory.write_text(valid)
-    run("status")
+    assert "xui_operation 必须是" in run("invalid", ok=False)
+    assert not events
+    for core_state, label in (("stop", "已停止"), ("error", "异常"), ("running", "运行中")):
+        assert f'"核心状态": "{label}"' in run("status")
     run()
     run("ipv4", check=True)
     run("export", check=True)
@@ -190,11 +194,13 @@ print(20 if sys.argv[1] == "show" else "active")
     exported, = (base / "private").glob("export-*")
     assert exported.stat().st_mode & 0o777 == 0o600
     assert json.loads(exported.read_text())["runtime"]["test"] == original["test"]
-    assert "已开启" in run("subscription", check=True)
+    output = run("subscription", check=True)
+    assert "TASK [xui_subscription : 显示订阅检测结果]" in output
+    assert "订阅已开启，面板正在监听订阅端口" in output
     settings["subEnable"] = False
-    assert "无法判断" in run("subscription", ok=False)
+    assert "无法判断订阅状态，请检查" in run("subscription", ok=False)
     ports((2053, 12))
-    assert "已关闭" in run("subscription")
+    assert "订阅已关闭，订阅端口无监听" in run("subscription")
     assert set(events) == {"server/status", "setting/all"}
     for mode in ("deny", "redirect", "rejected"):
         events.clear()

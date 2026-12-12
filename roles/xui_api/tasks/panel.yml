@@ -1,5 +1,5 @@
 ---
-- name: Identify panel MainPID
+- name: 获取面板主进程编号
   ansible.builtin.command:
     argv: [systemctl, show, -p, MainPID, --value, "{{ _xui_unit }}"]
     chdir: "{{ _xui_home }}"
@@ -10,11 +10,11 @@
   delay: 1
   until: _xui_pid.rc == 0 and _xui_pid.stdout is match('^[0-9]+$') and _xui_pid.stdout | int > 1
 
-- name: Locate process evidence
+- name: 确定面板进程目录
   ansible.builtin.set_fact:
     _xui_panel: "{{ _xui_proc }}/{{ _xui_pid.stdout }}"
 
-- name: Bind API version to the local active panel
+- name: 读取本机面板的服务状态、运行路径和版本
   ansible.builtin.command:
     argv: "{{ item }}"
     chdir: "{{ _xui_home }}"
@@ -26,7 +26,9 @@
   check_mode: false
   changed_when: false
 
-- ansible.builtin.assert:
+- name: 核对面板状态、运行路径和 API 版本
+  ansible.builtin.assert:
+    fail_msg: "面板状态、路径或版本与预期不符"
     that:
       - _xui_info.results[0].stdout == 'active'
       - _xui_info.results[1].stdout_lines == [_xui_home ~ '/x-ui', _xui_home]

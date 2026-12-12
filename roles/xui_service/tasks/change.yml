@@ -1,17 +1,17 @@
 ---
-- name: Apply requested change or show the plan
+- name: 执行或预演服务变更
   when:
     - xui_action != 'status'
     - xui_action == 'restart' or ('ActiveState=' ~ _xui_service_target_state) not in _xui_service_before.stdout_lines
   block:
-    - name: Predict the change without running it
+    - name: 显示预计执行的服务操作
       ansible.builtin.debug:
-        msg: "Would {{ xui_action }} {{ _xui_service_unit }}"
+        msg: "预计{{ {'start': '启动', 'stop': '停止', 'restart': '重启'}[xui_action] }} {{ _xui_service_unit }}"
       changed_when: true
       when: ansible_check_mode
 
     # 模块返回的完整 unit 可能含 Environment，报告只使用 show 的白名单字段。
-    - name: Apply systemd state synchronously
+    - name: 等待 systemd 完成服务变更
       ansible.builtin.systemd_service:
         name: "{{ _xui_service_unit }}"
         state: "{{ {'start':'started','stop':'stopped','restart':'restarted'}[xui_action] }}"

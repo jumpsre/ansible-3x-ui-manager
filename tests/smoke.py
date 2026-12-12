@@ -44,10 +44,11 @@ with tempfile.TemporaryDirectory() as tmp:
     log, output = run()
     assert log == ["show x-ui.service", "show alt.service", "show third.service"]
     assert "ActiveState=inactive" in output and "changed=1" not in output
+    assert "显示当前服务状态" in output and "x-ui.service 未激活" in output
     one = ["--limit", "a"]
     show = "show x-ui.service"
     log, output = run(*one, "--check", "-e", "xui_action=start")
-    assert log == [show] and "Would start" in output and "changed=1" in output
+    assert log == [show] and "预计启动" in output and "changed=1" in output
     for action in ("start", "stop"):
         args = [*one, "-e", f"xui_action={action}"]
         assert run(*args)[0] == [show, f"{action} x-ui.service", show]
@@ -68,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert run(*one, "-e", "xui_action=restart", MOCK_LOAD="not-found", success=False)[0] == [show]
     for invalid in ["xui_action=reload", "xui_batch=0", "xui_batch=50%", "xui_service=--all"]:
         log, output = run("-e", invalid, success=False)
-        assert not log and "Expected xui_action" in output
+        assert not log and "xui_action 必须是" in output
     # 外部剧本通过角色路径复用，检查默认值、额外变量及独立校验。
     role = base / "role.yml"
     role.write_text(json.dumps([{
@@ -77,7 +78,7 @@ with tempfile.TemporaryDirectory() as tmp:
     env["ANSIBLE_ROLES_PATH"] = str(ROOT / "roles")
     assert run(*one, play=role)[0] == [show]
     log, output = run(*one, "--check", "-e", "xui_action=restart xui_service=alt", play=role)
-    assert log == ["show alt.service"] and "Would restart alt.service" in output
+    assert log == ["show alt.service"] and "预计重启 alt.service" in output
     assert not run(*one, "-e", "xui_action=invalid", play=role, success=False)[0]
 
     # 最后一台的非法参数必须在首批变更前被发现。

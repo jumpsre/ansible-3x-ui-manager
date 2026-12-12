@@ -119,7 +119,9 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 
 **严格只读边界**。两个版本的 [POST xray/](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/controller/xray_setting.go) 都可能拆开嵌套模板并写回。[GET server/getConfigJson](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/server.go) 会[生成配置](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/xray.go)，调用 [AddTraffic](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/inbound_traffic.go)，可能续费、禁用用户或联动其他节点。因此上述只读操作、导出和全部预演均避开两条路径，无法导出持久模板。运行文件可能落后于热更新，不能用于还原模板或证明内存状态。v3.4.2 尤其需要注意这一点。
 
-**订阅三态**。subEnable 为真且面板仅监听 Web 和订阅端口，订阅端口无额外监听时报告已开启。为假且只监听 Web、订阅端口无人监听时报告已关闭。考虑 XUI_PORT 覆盖。设置缺失、端口重叠、进程变化、权限不足、证据冲突等均报告无法判断并返回失败。不访问订阅链接，不验证证书、反代或公网可达性。
+**如何看输出**。剧本和任务名称、操作预演、校验提示和检测结果使用中文。服务状态在中文说明后保留 systemd 原始字段，例如 `x-ui.service 未激活 （LoadState=loaded ActiveState=inactive SubState=dead）`。面板返回的核心状态 `running`、`stop`、`error` 分别显示为“运行中”“已停止”“异常”。Ansible 原生的 `PLAY`、`TASK`、`ok`、`changed`、`skipping`、`PLAY RECAP`、模块报错和敏感信息隐藏提示等仍可能显示英文。角色名、命令和传参不变。
+
+**订阅三态**。subEnable 为真且面板仅监听 Web 和订阅端口，订阅端口无额外监听时报告“订阅已开启，面板正在监听订阅端口”。为假且只监听 Web、订阅端口无人监听时报告“订阅已关闭，订阅端口无监听”。考虑 XUI_PORT 覆盖。设置缺失、端口重叠、进程变化、权限不足、证据冲突等均报告“无法判断订阅状态”并返回失败。不访问订阅链接，不验证证书、反代或公网可达性。
 
 ## 严格直连 IPv4
 

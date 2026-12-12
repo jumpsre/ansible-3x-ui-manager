@@ -1,12 +1,13 @@
 ---
 # Go 允许字段名大小写混用。拒绝会覆盖受管字段的异形键和复杂直连。
-- name: Require ordinary explicit direct outbounds
+- name: 确认配置中显式定义了直连出口
   ansible.builtin.assert:
+    fail_msg: "出口策略校验失败，请检查直连出口和 outbounds 字段"
     that:
       - _xui_source.keys() | reject('equalto','outbounds') | map('lower') | select('equalto','outbounds') | length == 0
       - _xui_source.outbounds | map(attribute='protocol') | map('lower') | intersect(['direct','freedom']) | length > 0
 
-- name: Reject ambiguous keys and unsafe direct settings
+- name: 检查出口字段和直连设置
   vars:
     direct: "{{ item.protocol | lower in ['freedom','direct'] }}"
     settings: "{{ item.settings | default({}) }}"
@@ -15,6 +16,7 @@
     mux: "{{ item.mux | default({}) }}"
     octet: '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])'
   ansible.builtin.assert:
+    fail_msg: "出口策略校验失败，请检查字段名称、协议和直连设置"
     that:
       - item.protocol | lower not in ['wireguard','amneziawg']
       - lookup('template','canonical.j2') | trim == 'ok'
@@ -26,6 +28,6 @@
       - not direct or not item.get('sendThrough') or item.sendThrough is match('^(' ~ octet ~ '[.]){3}' ~ octet ~ '\Z')
   loop: "{{ _xui_source.outbounds }}"
 
-- name: Build persistent candidate
+- name: 构建候选出口配置
   ansible.builtin.set_fact:
     _xui_candidate: "{{ _xui_source | combine({'outbounds': lookup('template','outbounds.json.j2') | from_json}) }}"

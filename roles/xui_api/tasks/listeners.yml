@@ -1,6 +1,6 @@
 ---
 # tcp 表属于整个网络命名空间。只有 fd 中同 inode 的监听才归该进程。
-- name: Sample socket descriptors and both TCP tables
+- name: 采集套接字描述符和 IPv4、IPv6 监听表
   ansible.builtin.command:
     argv: "{{ item }}"
   loop:
@@ -11,12 +11,13 @@
   changed_when: false
   register: _xui_sockets
 
-- name: Require readable TCP tables
+- name: 确认两张 TCP 监听表均可读取
   ansible.builtin.assert:
+    fail_msg: "TCP 监听表不可读或格式不正确"
     that:
       - "'inode' in _xui_sockets.results[1].stdout_lines[0]"
       - "'inode' in _xui_sockets.results[2].stdout_lines[0]"
 
-- name: Separate process listeners from namespace listeners
+- name: 区分目标进程和网络命名空间的监听端口
   ansible.builtin.set_fact:
     _xui_ports: "{{ lookup('template', 'ports.json.j2') | from_json }}"

@@ -1,45 +1,61 @@
 ---
-- name: Require a supported core pair
+- name: 核对面板与核心的版本组合
   ansible.builtin.assert:
+    fail_msg: "面板与核心的版本组合不受支持"
     that: _core_version == {'3.4.2':'26.6.27', '3.12.0':'26.11.9'}[_panel_version]
 
-- name: Read editable settings only on apply
+- name: 仅在实际应用时读取可编辑配置
   when: not ansible_check_mode
   block:
-    - ansible.builtin.import_tasks: template.yml
-    - ansible.builtin.set_fact:
+    - name: 读取持久模板
+      ansible.builtin.import_tasks: template.yml
+    - name: 记录原配置和测试地址
+      ansible.builtin.set_fact:
         _url: "{{ _current.outboundTestUrl }}"
         _original: "{{ _current }}"
 
-- ansible.builtin.set_fact:
+- name: 选择预演或实际变更的配置来源
+  ansible.builtin.set_fact:
     _xui_source: "{{ _xui_runtime if ansible_check_mode else _original.xraySetting }}"
-- ansible.builtin.import_tasks: policy.yml
-- ansible.builtin.set_fact:
+- name: 生成 IPv4 候选配置
+  ansible.builtin.import_tasks: policy.yml
+- name: 判断是否需要变更
+  ansible.builtin.set_fact:
     _xui_needed: "{{ _xui_candidate != _xui_source }}"
 
 # 旧版热更新不刷新磁盘。只有将旧快照做相同变换即可得到现有模板时才允许空操作。
-- name: Check runtime consistency
+- name: 核对运行配置与持久模板是否一致
   when: _xui_runtime.outbounds != _xui_source.outbounds
   block:
-    - ansible.builtin.assert:
+    - name: 确认仅旧版面板可保留未刷新的运行文件
+      ansible.builtin.assert:
+        fail_msg: "运行文件与持久模板不一致"
         that: not _xui_needed and _panel_version == '3.4.2'
-    - ansible.builtin.import_tasks: policy.yml
+    - name: 根据运行文件推算变更结果
+      ansible.builtin.import_tasks: policy.yml
       vars:
         _xui_source: "{{ _xui_runtime }}"
-    - ansible.builtin.assert:
+    - name: 确认推算结果与持久模板一致
+      ansible.builtin.assert:
+        fail_msg: "推算的出口配置与持久模板不一致"
         that: _xui_candidate.outbounds == _xui_source.outbounds
 
-- ansible.builtin.import_role:
+- name: 检查核心监听端口
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: listeners
   vars:
     owner: "{{ _xui_child }}"
-- ansible.builtin.assert:
+- name: 确认核心正在监听端口
+  ansible.builtin.assert:
+    fail_msg: "未检测到核心监听端口"
     that: _xui_ports.owned | length > 0
-- ansible.builtin.import_tasks: test.yml
+- name: 测试候选运行配置
+  ansible.builtin.import_tasks: test.yml
   vars:
     proposed: "{{ _xui_runtime | combine({'outbounds': _xui_candidate.outbounds}) }}"
-- ansible.builtin.set_fact:
+- name: 汇总 IPv4 变更计划
+  ansible.builtin.set_fact:
     _xui_summary:
       依据: "{{ '仅运行文件，预估结果' if ansible_check_mode else '持久模板' }}"
       计划: "{{ '备份并由面板应用' if _xui_needed else '无需变更' }}"

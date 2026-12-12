@@ -1,6 +1,7 @@
 ---
 # update 先保存模板、再写测试 URL，最后自行热更新或重启。绝不重试写入。
-- ansible.builtin.import_role:
+- name: 提交面板配置更新
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: request
   vars:

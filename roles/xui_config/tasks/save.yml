@@ -1,28 +1,29 @@
 ---
-- name: Identify effective user
+- name: 获取当前有效用户编号
   ansible.builtin.command: id -u
   register: _xui_uid
   changed_when: false
 
-- name: Inspect private directory without following symlinks
+- name: 检查私有目录且不跟随符号链接
   ansible.builtin.stat:
     path: "{{ _xui_store }}"
     follow: false
   register: _xui_dir
 
-- name: Refuse unsafe existing directories
+- name: 校验现有私有目录的安全性
   ansible.builtin.assert:
+    fail_msg: "私有目录的类型、所有者或权限不符合要求"
     that: not d.exists or (d.isdir and d.uid == _xui_uid.stdout | int and d.mode == '0700')
   vars:
     d: "{{ _xui_dir.stat }}"
 
-- name: Create missing private directory exclusively
+- name: 独占创建缺失的私有目录
   ansible.builtin.command:
     argv: [mkdir, -m, '0700', "{{ _xui_store }}"]
   when: not _xui_dir.stat.exists
   changed_when: false
 
-- name: Allocate exclusive private file
+- name: 独占创建私有文件
   ansible.builtin.tempfile:
     state: file
     path: "{{ _xui_store }}"
@@ -31,25 +32,25 @@
   register: _xui_saved
   changed_when: false
 
-- name: Persist export or exact before and after values
+- name: 保存导出内容或变更前后的完整配置
   vars:
     export_data: "{{ {'runtime': _xui_runtime} }}"
     backup_data: "{{ {'original': _xui_source, 'applied': _xui_candidate, 'outboundTestUrl': _url} }}"
     payload: "{{ (export_data if xui_operation == 'export' else backup_data) | to_json(ensure_ascii=false, allow_nan=false) }}"
   block:
-    - name: Write through stdin and sync file contents
+    - name: 通过标准输入写入并同步文件内容
       ansible.builtin.command:
         argv: [dd, "of={{ _xui_saved.path }}", conv=fsync]
         stdin: "{{ payload }}"
         stdin_add_newline: false
       changed_when: false
 
-    - name: Sync private directory
+    - name: 同步私有目录
       ansible.builtin.command:
         argv: [sync, "{{ _xui_store }}"]
       changed_when: false
 
-    - name: Verify on-disk checksum and permissions
+    - name: 核对文件校验和与权限
       ansible.builtin.stat:
         path: "{{ _xui_saved.path }}"
         checksum_algorithm: sha256
@@ -58,9 +59,10 @@
         _xui_disk.stat.mode != '0600' or _xui_disk.stat.uid != _xui_uid.stdout | int
         or _xui_disk.stat.checksum != payload | hash('sha256')
   rescue:
-    - name: Remove incomplete file
+    - name: 删除写入不完整的文件
       ansible.builtin.file:
         path: "{{ _xui_saved.path }}"
         state: absent
-    - ansible.builtin.fail:
-        msg: Private file verification failed
+    - name: 报告私有文件校验失败
+      ansible.builtin.fail:
+        msg: 私有文件写入或校验失败

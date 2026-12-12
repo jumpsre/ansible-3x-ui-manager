@@ -1,25 +1,35 @@
 ---
 # 订阅不要求 Xray 正在运行。证据缺失、漂移或端口冲突均不得判断为关闭。
-- name: Check subscription independently
+- name: 独立检测订阅状态
   no_log: true
   diff: false
   block:
-    - ansible.builtin.import_role:
+    - name: 校验面板连接并查询状态
+      ansible.builtin.import_role:
         name: xui_api
         public: true
-    - ansible.builtin.import_tasks: settings.yml
-    - ansible.builtin.set_fact:
+    - name: 首次读取订阅设置
+      ansible.builtin.import_tasks: settings.yml
+    - name: 记录订阅设置和预期监听端口
+      ansible.builtin.set_fact:
         _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub] }}"
         _xui_expected: "{{ ([_xui_web] + ([_xui_sub] if _xui_enabled else [])) | sort }}"
-    - ansible.builtin.import_tasks: sample.yml
-    - ansible.builtin.import_tasks: sample.yml
-    - ansible.builtin.import_tasks: settings.yml
-    - ansible.builtin.assert:
+    - name: 首次核对监听端口
+      ansible.builtin.import_tasks: sample.yml
+    - name: 再次核对监听端口
+      ansible.builtin.import_tasks: sample.yml
+    - name: 再次读取订阅设置
+      ansible.builtin.import_tasks: settings.yml
+    - name: 确认两次检测的面板进程和订阅设置一致
+      ansible.builtin.assert:
+        fail_msg: "两次检测的面板进程或订阅设置不一致"
         that: _initial == [_xui_panel, _xui_enabled, _xui_web, _xui_sub]
   rescue:
-    - ansible.builtin.fail:
+    - name: 报告无法判断订阅状态的原因
+      ansible.builtin.fail:
         msg: 无法判断订阅状态，请检查 API、版本、权限、设置及监听冲突
       no_log: false
 
-- ansible.builtin.debug:
-    msg: "{{ '已开启，配置与面板监听一致' if _xui_enabled else '已关闭，配置关闭且订阅端口无监听' }}"
+- name: 显示订阅检测结果
+  ansible.builtin.debug:
+    msg: "{{ '订阅已开启，面板正在监听订阅端口' if _xui_enabled else '订阅已关闭，订阅端口无监听' }}"

@@ -1,8 +1,8 @@
 ---
-- name: Verify state before advancing to the next batch
+- name: 进入下一批前复核服务状态
   when: xui_action != 'status' and not ansible_check_mode
   block:
-    - name: Wait for the requested systemd state
+    - name: 等待服务达到目标状态
       ansible.builtin.command:
         argv: "{{ _xui_service_query }}"
       register: _xui_service_after
@@ -14,6 +14,8 @@
       retries: 5
       delay: 2
 
-    - name: Report verified state
+    - name: 显示复核后的服务状态
+      vars:
+        _xui_state_lines: "{{ _xui_service_after.stdout_lines }}"
       ansible.builtin.debug:
-        msg: "{{ _xui_service_unit }} {{ _xui_service_after.stdout_lines | join(' ') }}"
+        msg: "{{ _xui_service_summary }}"

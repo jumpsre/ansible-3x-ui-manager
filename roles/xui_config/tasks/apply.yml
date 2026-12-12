@@ -1,64 +1,83 @@
 ---
-- name: Recheck identity and snapshots before writing
+- name: 写入前复核进程身份和配置快照
   no_log: true
   diff: false
   block:
-    - ansible.builtin.import_role:
+    - name: 重新查询面板状态
+      ansible.builtin.import_role:
         name: xui_api
         tasks_from: status
-    - ansible.builtin.import_role:
+    - name: 重新核对面板进程
+      ansible.builtin.import_role:
         name: xui_api
         tasks_from: panel
-    - ansible.builtin.import_tasks: core.yml
-    - ansible.builtin.slurp:
+    - name: 重新核对核心进程
+      ansible.builtin.import_tasks: core.yml
+    - name: 重新读取运行配置
+      ansible.builtin.slurp:
         src: "{{ _xui_home }}/bin/config.json"
       register: _latest
-    - ansible.builtin.import_tasks: template.yml
-    - ansible.builtin.assert:
+    - name: 重新读取持久模板
+      ansible.builtin.import_tasks: template.yml
+    - name: 确认进程和配置未发生变化
+      ansible.builtin.assert:
+        fail_msg: "进程、版本或配置已发生变化"
         that:
           - _before == [_xui_panel, _xui_child, _xui_binary, _panel_version, _core_version]
           - _core_state == 'running' and _latest.content == _disk.content
           - _current == _original
   rescue:
-    - ansible.builtin.fail:
+    - name: 报告写入前复核失败
+      ansible.builtin.fail:
         msg: 写前复核失败，未提交更新
       no_log: false
 
-- name: Apply and verify once
+- name: 提交更新并验证结果
   no_log: true
   diff: false
   block:
-    - ansible.builtin.import_tasks: update.yml
+    - name: 提交候选配置
+      ansible.builtin.import_tasks: update.yml
       vars:
         desired: "{{ _xui_candidate }}"
-    - ansible.builtin.import_tasks: verify.yml
+    - name: 验证更新后的配置
+      ansible.builtin.import_tasks: verify.yml
       vars:
         desired: "{{ _xui_candidate }}"
   rescue:
     # 请求失败也可能已部分保存。只恢复仍精确匹配本次候选的状态。
-    - name: Recover only our own observed change
+    - name: 仅回滚已确认由本次操作写入的配置
       block:
-        - ansible.builtin.import_role:
+        - name: 回滚前核对面板进程
+          ansible.builtin.import_role:
             name: xui_api
             tasks_from: panel
-        - ansible.builtin.import_tasks: template.yml
-        - ansible.builtin.assert:
+        - name: 回滚前读取持久模板
+          ansible.builtin.import_tasks: template.yml
+        - name: 确认面板未重启且配置未被其他操作修改
+          ansible.builtin.assert:
+            fail_msg: "面板进程或配置已变化，无法安全回滚"
             that:
               - _xui_panel == _before[0]
               - "_current in [_original, _original | combine({'xraySetting': _xui_candidate})]"
-        - ansible.builtin.set_fact:
+        - name: 判断是否需要回滚
+          ansible.builtin.set_fact:
             _restore: "{{ _current != _original }}"
-        - ansible.builtin.import_tasks: update.yml
+        - name: 恢复原配置
+          ansible.builtin.import_tasks: update.yml
           vars:
             desired: "{{ _xui_source }}"
           when: _restore
-        - ansible.builtin.import_tasks: verify.yml
+        - name: 复核原配置
+          ansible.builtin.import_tasks: verify.yml
           vars:
             desired: "{{ _xui_source }}"
       rescue:
-        - ansible.builtin.fail:
+        - name: 提示人工核查恢复结果
+          ansible.builtin.fail:
             msg: 状态漂移或恢复未确认，停止写入，请结合节点备份人工核查
           no_log: false
-    - ansible.builtin.fail:
+    - name: 报告更新失败及回滚结果
+      ansible.builtin.fail:
         msg: "{{ '更新失败，已回滚并复核' if _restore else '更新失败，复核时仍为原配置' }}"
       no_log: false

@@ -1,14 +1,17 @@
 ---
 # 此接口可能自愈写回，仅在明确应用时调用。obj 是二次编码的 JSON。
-- ansible.builtin.import_role:
+- name: 请求可编辑配置
+  ansible.builtin.import_role:
     name: xui_api
     tasks_from: request
   vars:
     _endpoint: xray/
-- ansible.builtin.set_fact:
+- name: 解析持久模板
+  ansible.builtin.set_fact:
     _current: "{{ _response.json.obj | from_json }}"
-- name: Reject incomplete or dynamically injected outbounds
+- name: 检查模板完整性并排除动态注入的出口
   ansible.builtin.assert:
+    fail_msg: "模板不完整、测试地址无效或存在动态出口"
     that:
       - _current.xraySetting is mapping and 'xraySetting' not in _current.xraySetting
       - _current.xraySetting.outbounds | type_debug == 'list'
