@@ -1,0 +1,17 @@
+---
+- name: Apply requested change or show the plan
+  when:
+    - xui_action != 'status'
+    - xui_action == 'restart' or ('ActiveState=' ~ _xui_service_target_state) not in _xui_service_before.stdout_lines
+  block:
+    - name: Predict the change without running it
+      ansible.builtin.debug:
+        msg: "Would {{ xui_action }} {{ _xui_service_unit }}"
+      changed_when: true
+      when: ansible_check_mode
+
+    - name: Run systemctl synchronously
+      ansible.builtin.command:
+        argv: ['systemctl', '{{ xui_action }}', '{{ _xui_service_unit }}']
+      changed_when: true
+      when: not ansible_check_mode

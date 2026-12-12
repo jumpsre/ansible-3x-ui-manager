@@ -1,0 +1,4 @@
+---
+_xui_service_unit: "{{ xui_service | regex_replace('[.]service$', '') }}.service"
+_xui_service_query: ['systemctl', 'show', '--property=LoadState,ActiveState,SubState', '{{ _xui_service_unit }}']
+_xui_service_target_state: "{{ 'inactive' if xui_action == 'stop' else 'active' }}"

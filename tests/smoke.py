@@ -10,12 +10,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def run(*args, success=True, **settings):
+def run(*args, success=True, play="manage.yml", **settings):
     events.write_text("")
     result = subprocess.run(
-        ["ansible-playbook", "-i", str(inventory), "manage.yml", *args],
+        ["ansible-playbook", "-i", str(inventory), str(play), *args],
         cwd=ROOT, env={**env, **settings}, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True,
+        stderr=subprocess.STDOUT, text=True, timeout=90,
     )
     if (result.returncode == 0) != success:
         raise AssertionError(result.stdout)
@@ -67,4 +67,20 @@ with tempfile.TemporaryDirectory() as tmp:
     for invalid in ["xui_action=reload", "xui_batch=0", "xui_batch=50%", "xui_service=--all"]:
         log, output = run("-e", invalid, success=False)
         assert not log and "Expected xui_action" in output
+    # 外部剧本通过角色路径复用，检查默认值、额外变量及独立校验。
+    role = base / "role.yml"
+    role.write_text(json.dumps([{
+        "hosts": "xui", "gather_facts": False, "roles": ["xui_service"],
+    }]))
+    env["ANSIBLE_ROLES_PATH"] = str(ROOT / "roles")
+    assert run(*one, play=role)[0] == [show]
+    log, output = run(*one, "--check", "-e", "xui_action=restart xui_service=alt", play=role)
+    assert log == ["show alt.service"] and "Would restart alt.service" in output
+    assert not run(*one, "-e", "xui_action=invalid", play=role, success=False)[0]
+
+    # 最后一台的非法参数必须在首批变更前被发现。
+    data = json.loads(inventory.read_text())
+    data["xui"]["hosts"]["c"]["xui_service"] = "--all"
+    inventory.write_text(json.dumps(data))
+    assert not run(*restart, success=False)[0]
     print("All assertions passed")

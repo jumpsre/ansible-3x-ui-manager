@@ -1,0 +1,19 @@
+---
+- name: Verify state before advancing to the next batch
+  when: xui_action != 'status' and not ansible_check_mode
+  block:
+    - name: Wait for the requested systemd state
+      ansible.builtin.command:
+        argv: "{{ _xui_service_query }}"
+      register: _xui_service_after
+      changed_when: false
+      until:
+        - _xui_service_after.rc == 0
+        - "'LoadState=loaded' in _xui_service_after.stdout_lines"
+        - "('ActiveState=' ~ _xui_service_target_state) in _xui_service_after.stdout_lines"
+      retries: 5
+      delay: 2
+
+    - name: Report verified state
+      ansible.builtin.debug:
+        msg: "{{ _xui_service_unit }} {{ _xui_service_after.stdout_lines | join(' ') }}"

@@ -1,0 +1,6 @@
+---
+# 单独复用角色时也要先校验本批参数。
+- ansible.builtin.import_tasks: validate.yml
+- ansible.builtin.import_tasks: read.yml
+- ansible.builtin.import_tasks: change.yml
+- ansible.builtin.import_tasks: verify.yml

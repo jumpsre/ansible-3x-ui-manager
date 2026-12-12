@@ -1,0 +1,4 @@
+---
+xui_service: x-ui
+xui_action: status
+xui_batch: 1

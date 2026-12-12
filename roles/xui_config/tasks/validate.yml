@@ -1,0 +1,7 @@
+---
+- name: Check operation and unit
+  ansible.builtin.assert:
+    that:
+      - xui_operation in ['inspect', 'export', 'ipv4', 'subscription']
+      - xui_service is string
+      - xui_service is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')

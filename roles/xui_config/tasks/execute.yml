@@ -1,0 +1,18 @@
+---
+# 敏感数据只在节点内流转，模块只返回白名单统计或固定错误原因。
+- name: Inspect or manage the configuration on the node
+  xui_config:
+    operation: "{{ xui_operation }}"
+    unit: "{{ xui_service | regex_replace('[.]service$', '') }}.service"
+  diff: false
+  register: _xui_config_result
+  ignore_unreachable: true
+
+- name: Mark missing evidence explicitly
+  ansible.builtin.fail:
+    msg: "无法判断，节点不可达或无法执行模块"
+  when: _xui_config_result is unreachable
+
+- name: Report safe evidence
+  ansible.builtin.debug:
+    var: _xui_config_result.summary

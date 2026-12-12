@@ -10,7 +10,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from library.xui_config import KEY, Problem, enforce, parse, template
+from roles.xui_config.library.xui_config import KEY, Problem, enforce, parse, template
 
 SECRET = "fake-private-material"
 original = {
@@ -50,8 +50,8 @@ def script(path, text):
     path.chmod(0o700)
 
 
-def run(op="inspect", ok=True, check=False, both=False, **opts):
-    args = ["ansible-playbook", "-i", "local.yml", "config.yml", "--diff", "-vvv"]
+def run(op="inspect", ok=True, check=False, both=False, play="config.yml", **opts):
+    args = ["ansible-playbook", "-i", "local.yml", play, "--diff", "-vvv"]
     if op:
         args += ["-e", "xui_operation=" + op]
     if check:
@@ -87,16 +87,19 @@ def stored():
 with tempfile.TemporaryDirectory() as temp:
     base = Path(temp).resolve()
     proc = base / "proc/20"
-    for d in ("library", "bin", "proc/20/fd", "proc/20/net", "proc/20/task/20"):
+    for d in ("bin", "proc/20/fd", "proc/20/net", "proc/20/task/20"):
         (base / d).mkdir(parents=True)
     shutil.copy(ROOT / "config.yml", base)
     # 只替换临时副本的固定路径，生产模块不提供伪造 /proc 或执行任意程序的开关。
-    code = (ROOT / "library/xui_config.py").read_text()
+    role = Path("roles/xui_config")
+    shutil.copytree(ROOT / role, base / role)
+    module = base / role / "library/xui_config.py"
+    code = module.read_text()
     for old, new in [("/usr/local/x-ui", base), ("/etc/x-ui/x-ui.db", base / "x-ui.db"),
                      ("/var/lib/xui-private", base / "private"), ("/proc", base / "proc")]:
         code = code.replace(f'Path("{old}")', f'Path("{new}")')
     code = code.replace("time.sleep(1)", "time.sleep(0.01)").replace("range(20)", "range(3)")
-    (base / "library/xui_config.py").write_text(code)
+    module.write_text(code)
     (base / "local.yml").write_text(json.dumps({"xui": {"vars": {
         "ansible_connection": "local", "ansible_become": False, "ansible_python_interpreter": sys.executable},
         "hosts": {"one": {}, "two": {"xui_service": "second"}}}}))
@@ -157,6 +160,12 @@ else:
     if not os.getenv("STALE") or "ForceIPv4" not in raw:
         Path("bin/config.json").write_text(raw)
 ''')
+    # 临时目录中只有角色私有模块，直接调用角色也应加载该副本。
+    (base / "role.yml").write_text(json.dumps([{
+        "hosts": "xui", "gather_facts": False, "roles": ["xui_config"],
+    }]))
+    output = run(None, play="role.yml")
+    assert "运行快照" in output and str(module) in output
     assert "运行快照" in run(None)
     snapshot = runtime.read_bytes()
     runtime.write_text(json.dumps(updated))
@@ -194,6 +203,8 @@ else:
         assert "无法判断" in run("subscription", False)
     switch("false")
     assert "已关闭" in run("subscription", check=True)
+    assert "已关闭" in run("subscription", play="role.yml", both=True)
+    assert "show second.service" in events.read_text()
     with db:
         db.execute("INSERT INTO settings VALUES ('subPort','2053')")
     assert "无法判断" in run("subscription", False)

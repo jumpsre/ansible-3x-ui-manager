@@ -8,8 +8,8 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-import library.xui_config as module
-from library.xui_config import Problem, enforce, encode, validate
+import roles.xui_config.library.xui_config as module
+from roles.xui_config.library.xui_config import Problem, enforce, encode, validate
 
 binary = Path(sys.argv[1]).resolve()
 module.HOME = binary.parent

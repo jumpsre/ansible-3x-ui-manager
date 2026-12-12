@@ -37,6 +37,48 @@ ansible-playbook -i inventory/local.yml manage.yml --limit canary --list-hosts
 - 优先用 ssh-agent，或加 `--private-key ~/.ssh/id_ed25519`。默认不提权。变更示例使用 `-b -K` 通过 sudo 提权并交互输入密码，免密 sudo 删去 `-K`，已有足够权限可去掉两项。需要 SSH 密码时使用 `-k`。若各机密码不同，可用 Ansible Vault 加密对应变量并加 `--ask-vault-pass`。
 - 仅使用可信的清单和额外变量。不要把密码、私钥、Vault 密码或面板令牌写入命令行、仓库或日志。本地清单默认被 Git 忽略，提交前仍需核对文件。工具无需面板登录凭据。
 
+## 角色目录与复用
+
+```text
+manage.yml                         全量预检、服务分批、失败即停
+config.yml                         配置操作的分批和失败策略
+roles/
+  xui_service/
+    defaults/main.yml              服务名、操作和批量默认值
+    vars/main.yml                  规范化单元名、查询命令和目标状态
+    tasks/main.yml                 依次导入 validate、read、change、verify
+  xui_config/
+    defaults/main.yml              服务名和配置操作默认值
+    tasks/main.yml                 依次导入 validate、execute
+    library/xui_config.py          节点端模块，随配置角色分发
+```
+
+| 变量 | 默认值 | 用途 |
+| --- | --- | --- |
+| `xui_service` | `x-ui` | 两个角色共用的 systemd 服务名，可带 `.service` |
+| `xui_action` | `status` | 服务角色支持 status、start、stop、restart |
+| `xui_batch` | `1` | 服务批量，入口用它设置 play 的 `serial`，角色只校验数值 |
+| `xui_operation` | `inspect` | 配置角色支持 inspect、subscription、export、ipv4 |
+
+原入口在 play 中固定只读操作和默认批量，避免清单中的操作变量触发写入。用 `-e` 覆盖操作或批量。服务名仍可按组、主机或 `-e` 指定。单独调用角色时，清单变量可覆盖角色的 `defaults`，请核对清单和额外变量。
+
+例如在仓库根目录自建剧本，查询服务状态并独立检测订阅。外部项目可复制所需的完整角色目录，或将本仓库的 `roles` 绝对路径加入 `ANSIBLE_ROLES_PATH`。配置角色自带模块，无需设置 `ANSIBLE_LIBRARY`。
+
+```yaml
+---
+- hosts: xui
+  gather_facts: false
+  strategy: linear
+  vars:
+    xui_action: status
+    xui_operation: subscription
+  roles:
+    - xui_service
+    - xui_config
+```
+
+角色只校验当前批次。自建剧本需在 play 层设置分批和失败策略。服务变更可照搬 `manage.yml` 的首个 play，通过 `import_role` 的 `tasks_from: validate` 在分批前检查全部选中节点。配置入口对 inspect 和 subscription 同批检查，个别失败不阻止其他节点报告。export 和 ipv4 每批一台，失败即停。需要完整策略时可直接用 `ansible.builtin.import_playbook` 引入对应入口。
+
 ## 查询与变更
 
 以下命令会连接实际节点。先确认 `--list-hosts` 的目标，再查询和预演。省略 `--limit` 会选中整个 `xui` 组。
@@ -155,4 +197,4 @@ python tests/config_smoke.py
 python tests/xray_local.py /path/to/xray
 ```
 
-模拟测试使用临时 SQLite、伪进程表和模拟 systemctl，检查脱敏、文件权限、预演、幂等、漂移、异常回滚、停批与订阅三态。真实 Xray 测试只在本机回环地址运行，要求支持 IPv6 回环。测试用静态 DNS、已有路由和放行规则，对照变更前后的 TCP/UDP 目标收包结果。尚未对真实节点、Linux systemd、SSH、sudo、运行中的 3x-ui 或公网链路联调。
+两个模拟测试也会单独调用角色，核对变量覆盖、服务预检和配置模块路径。模拟测试使用临时 SQLite、伪进程表和模拟 systemctl，检查脱敏、文件权限、预演、幂等、漂移、异常回滚、停批与订阅三态。真实 Xray 测试只在本机回环地址运行，要求支持 IPv6 回环。测试用静态 DNS、已有路由和放行规则，对照变更前后的 TCP/UDP 目标收包结果。尚未对真实节点、Linux systemd、SSH、sudo、运行中的 3x-ui 或公网链路联调。
