@@ -68,6 +68,35 @@ ansible-playbook -i inventory/local.yml manage.yml --limit stable -b -K -e xui_a
 - 变更后重新读取状态，启动和重启要求 active，停止要求 inactive。首次检查未通过时每隔 2 秒重试，最多重试 5 次。等待 systemctl 命令本身的时间另计。任何节点失败即停止后续批次，同批其他节点可能已经变更，无自动回滚。修复后先查询，再用 `--limit` 选择需要重试的主机。
 - 仅检查 systemd 即时状态，无法保证面板、代理链路或后续运行正常。没有摘流、持续探测或零中断保证。
 
+## 从节点安装结果生成加密变量（可选）
+
+单独运行 `import.yml` 才会调用 `xui_import`。它通过已有 SSH 连接读取每台选中节点的 `/etc/x-ui/install-result.env`，在控制端生成 `inventory/host_vars/<inventory_hostname>.yml`。它不写节点、不访问 API、不验证令牌是否有效。原有两个入口不会自动导入。也可跳过导入，按下一节手工维护 Vault。
+
+在可信的控制端准备仓库外的 Vault 密码文件。使用规范绝对路径，文件须由当前用户持有、无符号链接或其它硬链接、权限 0400 或 0600，内容是单行无空格可打印 ASCII 密码。已有密码文件直接指定路径。仅首次新建时可在私有目录中运行下列命令，妥善备份密码。
+
+```sh
+umask 077
+mkdir -p "$HOME/.config/xui-manager"
+export XUI_VAULT_PASSWORD_FILE="$HOME/.config/xui-manager/vault-pass"
+(set -C && openssl rand -hex 32 > "$XUI_VAULT_PASSWORD_FILE")
+```
+
+使用前述 `inventory/local.yml`，把 SSH 参数写在该清单或 SSH 配置中。**仅在导入时**设置 `ANSIBLE_VARS_ENABLED=''`，防止 Ansible 在角色校验前自动加载已有 host_vars、group_vars 或跟随其中的链接。省略 `--limit` 将选择整个 xui 组。按节点读取权限决定是否需要 `-b -K`，控制端写入不提权。
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 --list-hosts
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 -b -K --check
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 -b -K
+# 导入后正常加载 host_vars，离线检查清单结构
+ansible-inventory -i inventory/local.yml --vault-password-file "$XUI_VAULT_PASSWORD_FILE" --graph
+```
+
+- 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。
+- `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与该值一致（忽略末尾斜杠）。`xui_api_base_path` 保留该值，须以斜杠开头，每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
+- 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接和 `link` 命令的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
+- 仅暂存密文并用硬链接原子创建。解密后 YAML 文本完全相同则不变，已有其它内容、同名目录、无扩展名文件、.yaml、.json 或链接均报错保留。出现冲突时先人工核对，通过 `ansible-vault edit` 维护，或将旧文件安全移出变量目录后重新导入。失败节点不会回滚其它节点。后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "$XUI_VAULT_PASSWORD_FILE"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
+- 在上述 pyenv 环境运行 `python tests/import_smoke.py` 即可离线验证，测试只在临时目录中使用合成数据。
+
 ## 面板 API 与 Vault
 
 `manage.yml` 的 `xui_service` 仅通过 SSH 查询指定的 systemd 字段，使用 `ansible.builtin.systemd_service` 同步变更。即使面板停止或没有令牌也可管理。两个入口都在 play 中设置默认只读操作，使用 `-e` 显式指定变更。自行复用角色时要自行配置分批和停批。

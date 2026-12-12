@@ -1,0 +1,83 @@
+---
+- name: 读取控制端密码并在内存中加密
+  no_log: true
+  block:
+    - name: 读取受保护的密码文件
+      ansible.builtin.slurp:
+        src: "{{ _import_key }}"
+      register: _import_secret
+
+    - name: 要求单行非空密码
+      ansible.builtin.assert:
+        that:
+          - (_import_secret.content | b64decode) is match('^[!-~]+\r?\n?\Z')
+
+    - name: 使用随机盐加密完整变量文件
+      ansible.builtin.set_fact:
+        _import_cipher: >-
+          {{ _import_api | to_nice_yaml | ansible.builtin.vault(_import_secret.content | b64decode | trim, vault_id='default') }}
+
+- name: 检查已有变量是否一致
+  when: _import_stats.results[2].stat.exists
+  block:
+    - name: 读取已有密文
+      ansible.builtin.slurp:
+        src: "{{ _import_file }}"
+      register: _import_old
+      no_log: true
+
+    - name: 验证密文并逐字比较解密后的 YAML
+      vars:
+        existing: "{{ _import_old.content | b64decode }}"
+      ansible.builtin.assert:
+        that:
+          - existing.startswith('$ANSIBLE_VAULT;')
+          - existing | ansible.builtin.unvault(_import_secret.content | b64decode | trim) == _import_api | to_nice_yaml
+      no_log: true
+  rescue:
+    - name: 报告已有文件冲突
+      ansible.builtin.fail:
+        msg: 已有 host_vars 文件冲突或无法解密，保留原文件，请人工核对
+
+- name: 预演创建加密变量文件
+  when: ansible_check_mode and not _import_stats.results[2].stat.exists
+  ansible.builtin.debug:
+    msg: "将创建 {{ _import_file }}"
+  changed_when: true
+
+- name: 仅发布新文件
+  when: not ansible_check_mode and not _import_stats.results[2].stat.exists
+  block:
+    - name: 创建控制端私有目录
+      ansible.builtin.file:
+        path: "{{ _import_dir }}"
+        state: directory
+        follow: false
+        mode: '0700'
+      throttle: 1
+
+    - name: 在同一目录创建独立临时文件
+      ansible.builtin.tempfile:
+        path: "{{ _import_dir }}"
+        prefix: .xui-
+      register: _import_temp
+
+    - name: 仅写入密文
+      ansible.builtin.copy:
+        dest: "{{ _import_temp.path }}"
+        content: "{{ _import_cipher }}"
+        decrypt: false
+        mode: '0600'
+      no_log: true
+
+    # link 直接调用硬链接操作，目标已存在时失败，包括目录和悬空链接。
+    - name: 原子创建最终文件，遇到并发冲突时禁止覆盖
+      ansible.builtin.command:
+        argv: [link, "{{ _import_temp.path }}", "{{ _import_file }}"]
+        expand_argument_vars: false
+  always:
+    - name: 删除本机本次创建的临时密文
+      ansible.builtin.file:
+        path: "{{ _import_temp.path }}"
+        state: absent
+      when: _import_temp.path is defined

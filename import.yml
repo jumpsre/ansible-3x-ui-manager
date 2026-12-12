@@ -1,0 +1,6 @@
+---
+- name: 从安装结果逐机生成控制端加密变量
+  hosts: xui
+  gather_facts: false
+  roles:
+    - xui_import

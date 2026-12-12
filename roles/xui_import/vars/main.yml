@@ -1,0 +1,11 @@
+---
+_import_dir: "{{ playbook_dir }}/inventory/host_vars"
+_import_stem: "{{ _import_dir }}/{{ inventory_hostname }}"
+_import_file: "{{ _import_stem }}.yml"
+_import_key: "{{ lookup('ansible.builtin.env', 'XUI_VAULT_PASSWORD_FILE') }}"
+_import_keys: [XUI_ACCESS_URL, XUI_PANEL_PORT, XUI_WEB_BASE_PATH, XUI_API_TOKEN]
+# 仅剥掉成对的外层引号。等号可出现在值内，不解释转义或插值。
+_import_assignment: >-
+  ^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(["']?)([^"'\s]*)\2[ \t]*\Z
+_import_url: >-
+  ^(https?)://([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:[.][A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([1-9][0-9]{0,4}))?(/(?:[A-Za-z0-9_~-]+/)*[A-Za-z0-9_~-]*)?\Z
