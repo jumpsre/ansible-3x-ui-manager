@@ -1,0 +1,34 @@
+---
+- name: Inspect 3x-ui or explicitly enforce IPv4
+  hosts: xui
+  gather_facts: false
+  strategy: linear
+  # 变更一次只处理一台，失败即停；只读检测让其他节点仍能报告。
+  serial: "{{ '100%' if xui_operation in ['subscription', 'inspect'] else 1 }}"
+  any_errors_fatal: "{{ xui_operation not in ['subscription', 'inspect'] }}"
+  vars:
+    xui_operation: inspect
+  tasks:
+    - name: Check operation and unit
+      ansible.builtin.assert:
+        that:
+          - xui_operation in ['inspect', 'export', 'ipv4', 'subscription']
+          - (xui_service | default('x-ui')) is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')
+
+    # 敏感数据只在节点内流转，模块只返回白名单统计或固定错误原因。
+    - name: Inspect or manage the configuration on the node
+      xui_config:
+        operation: "{{ xui_operation }}"
+        unit: "{{ xui_service | default('x-ui') | regex_replace('[.]service$', '') }}.service"
+      diff: false
+      register: result
+      ignore_unreachable: true
+
+    - name: Mark missing evidence explicitly
+      ansible.builtin.fail:
+        msg: "无法判断，节点不可达或无法执行模块"
+      when: result is unreachable
+
+    - name: Report safe evidence
+      ansible.builtin.debug:
+        var: result.summary

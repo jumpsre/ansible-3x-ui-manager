@@ -9,3 +9,8 @@ inventory/*
 *.key
 .env
 .vault*
+# 防止误提交从节点取回的配置和备份
+export-*.json
+backup-*.json
+config.json
+x-ui.db*
