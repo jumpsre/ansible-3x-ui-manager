@@ -1,0 +1,39 @@
+---
+# raw 从标准输入传入固定程序，避免远端模块暂存文件。安装结果只作为数据读取。
+- name: 读取安装结果并在节点内核对字段
+  ansible.builtin.raw: |
+    python3 -I -B - {{ xui_install_result | quote }} 2>/dev/null <<'XUI_FORMAT_CHECK'
+    {{ lookup('ansible.builtin.template', 'check_format.py.j2') }}
+    XUI_FORMAT_CHECK
+  vars:
+    ansible_ssh_retries: 0
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  ignore_unreachable: true
+  register: _import_format
+  no_log: true
+
+- name: 核对只读诊断是否完成
+  ansible.builtin.assert:
+    that: _import_format.rc | default(-1) == 0
+    fail_msg: 只读格式诊断未完成，请核对连接、远端 Python 3、文件类型、编码及读取权限。
+
+- name: 只接收固定字段的布尔判定
+  ansible.builtin.set_fact:
+    _import_format_checks: "{{ _import_format.stdout | trim | from_json }}"
+  no_log: true
+
+- name: 确认接收完整固定结构
+  ansible.builtin.assert:
+    that:
+      - _import_format_checks is mapping
+      - _import_format_checks.keys() | sort == _import_messages.keys() | sort
+      - _import_format_checks.values() | reject('boolean') | list | length == 0
+  no_log: true
+
+- name: 报告需要修正的字段
+  ansible.builtin.fail:
+    msg: "{{ _import_messages[item] }}"
+  loop: "{{ _import_messages.keys() | list }}"
+  when: not _import_format_checks[item]

@@ -43,49 +43,66 @@
 - name: 筛选指定键并保留所有重复项
   vars:
     lines: "{{ (_import_raw.content | b64decode).split('\n') | map('regex_replace', '\\r$', '') | list }}"
-    selected: >-
-      {{ lines | select('match', '^[ \t]*(?:export[ \t]+)?(?:' ~ (_import_keys | join('|')) ~ ')\b') | list }}
+    key_prefix: "^[ \\t]*(?:export[ \\t]+)?({{ _import_keys | join('|') }})\\b"
+    selected: "{{ lines | select('match', key_prefix) | list }}"
   ansible.builtin.set_fact:
-    _import_count: "{{ selected | length }}"
+    _import_names: "{{ selected | map('regex_search', key_prefix, '\\1') | flatten }}"
     _import_pairs: "{{ selected | map('regex_findall', _import_assignment) | flatten(levels=1) }}"
 
-- name: 要求四项各有一个合法赋值
-  ansible.builtin.assert:
-    that:
-      - _import_count == 4
-      - _import_pairs | map(attribute=0) | sort == _import_keys | sort
+- name: 核对各白名单键的出现次数与赋值语法
+  ansible.builtin.set_fact:
+    _import_assignments: >-
+      {{ _import_assignments | default({}) | combine({item.1:
+         (_import_names | select('equalto', item.0) | list | length) == 1 and
+         (_import_pairs | map(attribute=0) | select('equalto', item.0) | list | length) == 1}) }}
+  loop: "{{ _import_keys | zip(['url_assignment', 'port_assignment', 'path_assignment', 'token_assignment']) }}"
+
+- name: 报告赋值问题
+  ansible.builtin.fail:
+    msg: "{{ _import_messages[item] }}"
+  loop: "{{ ['url_assignment', 'port_assignment', 'path_assignment', 'token_assignment'] }}"
+  when: not _import_assignments[item]
+  no_log: false
 
 - name: 只提取白名单内的值
   ansible.builtin.set_fact:
     _import_data: "{{ dict(_import_pairs | map(attribute=0) | zip(_import_pairs | map(attribute=2))) }}"
 
-- name: 核对协议、地址、端口、路径与令牌格式
+# 安装结果可用相对路径段表示基础路径；只补一个前导斜杠，再按同一策略校验。
+- name: 拆分 URL 并规范基础路径
+  ansible.builtin.set_fact:
+    _import_parts: "{{ _import_data.XUI_ACCESS_URL | regex_findall(_import_url) | first | default([]) }}"
+    _import_base: >-
+      {{ '/' ~ _import_data.XUI_WEB_BASE_PATH if _import_data.XUI_WEB_BASE_PATH and
+         not _import_data.XUI_WEB_BASE_PATH.startswith('/') else _import_data.XUI_WEB_BASE_PATH }}
+
+- name: 在内存中核对格式并保留布尔判定
   vars:
-    parts: "{{ (_import_data.XUI_ACCESS_URL | regex_findall(_import_url)) | first }}"
-    host: "{{ parts[1] }}"
-    path: "{{ _import_data.XUI_WEB_BASE_PATH }}"
+    host: "{{ _import_parts[1] | default('') }}"
     panel_port: "{{ _import_data.XUI_PANEL_PORT }}"
-  ansible.builtin.assert:
-    that:
-      - _import_data.XUI_ACCESS_URL is match(_import_url)
-      - parts[0] == 'https' or host == '127.0.0.1'
-      - host | length <= 253
-      - >-
-        host is not match('^[0-9.]+\Z') or
-        (host is match('^(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3}\Z')
-         and host.split('.') | map('int') | max <= 255)
-      - panel_port is match('^[1-9][0-9]{0,4}\Z') and panel_port | int <= 65535
-      - not parts[2] or parts[2] == panel_port
-      - path is match('^/([A-Za-z0-9_~-]+/)*[A-Za-z0-9_~-]*\Z')
-      - path is not search('(?i)/panel/api(/|$)')
-      - parts[3] in ['', '/'] or parts[3].rstrip('/') == path.rstrip('/')
-      - _import_data.XUI_API_TOKEN is match('^[A-Za-z0-9._~+/-]+=*\Z')
+  ansible.builtin.set_fact:
+    _import_checks:
+      url: "{{ _import_parts | length > 0 }}"
+      scheme: "{{ not _import_parts or _import_parts[0] == 'https' or host == '127.0.0.1' }}"
+      host: >-
+        {{ not _import_parts or (host | length <= 253 and (host is not match(_import_numeric_host) or
+           (host is match(_import_ipv4) and host.split('.') | map('int') | max <= 255))) }}
+      port: "{{ panel_port is match(_import_port) and panel_port | int <= 65535 }}"
+      sameport: "{{ not _import_parts or not _import_parts[2] or _import_parts[2] == panel_port }}"
+      path: "{{ _import_base is match(_import_path) and _import_base is not search(_import_reserved_path) }}"
+      samepath: "{{ not _import_parts or _import_parts[3] in ['', '/'] or _import_parts[3].rstrip('/') == _import_base.rstrip('/') }}"
+      token: "{{ _import_data.XUI_API_TOKEN is match(_import_token) }}"
+
+- name: 报告格式问题
+  ansible.builtin.fail:
+    msg: "{{ _import_messages[item] }}"
+  loop: "{{ ['url', 'scheme', 'host', 'port', 'sameport', 'path', 'samepath', 'token'] }}"
+  when: not _import_checks[item]
+  no_log: false
 
 - name: 组装当前节点的三个 API 变量
-  vars:
-    parts: "{{ (_import_data.XUI_ACCESS_URL | regex_findall(_import_url)) | first }}"
   ansible.builtin.set_fact:
     _import_api:
-      xui_api_origin: "{{ parts[0] }}://{{ parts[1] }}:{{ _import_data.XUI_PANEL_PORT }}"
-      xui_api_base_path: "{{ _import_data.XUI_WEB_BASE_PATH }}"
+      xui_api_origin: "{{ _import_parts[0] }}://{{ _import_parts[1] }}:{{ _import_data.XUI_PANEL_PORT }}"
+      xui_api_base_path: "{{ _import_base }}"
       xui_api_token: "{{ _import_data.XUI_API_TOKEN }}"

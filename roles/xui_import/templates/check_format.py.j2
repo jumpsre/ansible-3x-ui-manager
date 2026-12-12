@@ -1,0 +1,55 @@
+# 此检查程序经标准输入交给节点 Python，只输出固定键的布尔值。
+import json
+import os
+import re
+import stat
+import sys
+
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+with os.fdopen(fd, "rb") as source:
+    info = os.fstat(source.fileno())
+    if not stat.S_ISREG(info.st_mode) or not 0 < info.st_size <= 65536:
+        sys.exit(1)
+    raw = source.read(65537)
+    if len(raw) > 65536:
+        sys.exit(1)
+
+keys = {{ _import_keys | to_json }}
+prefix = re.compile(r"^[ \t]*(?:export[ \t]+)?(" + "|".join(keys) + r")\b")
+assignment = re.compile({{ _import_assignment | to_json }})
+names = []
+values = {}
+for line in raw.decode("utf-8").split("\n"):
+    if line.endswith("\r"):
+        line = line[:-1]
+    key = prefix.match(line)
+    if key:
+        names.append(key[1])
+        match = assignment.fullmatch(line)
+        if match:
+            values[key[1]] = match[3]
+
+checks = {label: names.count(key) == 1 and key in values for key, label in
+          zip(keys, ["url_assignment", "port_assignment", "path_assignment", "token_assignment"])}
+if all(checks.values()):
+    url, port, path, token = (values[key] for key in keys)
+    if path and not path.startswith("/"):
+        path = "/" + path
+    parts = re.fullmatch({{ _import_url | to_json }}, url)
+    checks["url"] = bool(parts)
+    checks["port"] = bool(re.fullmatch({{ _import_port | to_json }}, port) and int(port) <= 65535)
+    checks["path"] = bool(re.fullmatch({{ _import_path | to_json }}, path) and
+                          not re.search({{ _import_reserved_path | to_json }}, path))
+    checks["token"] = bool(re.fullmatch({{ _import_token | to_json }}, token))
+    if parts:
+        scheme, host, explicit_port, url_path = parts.groups()
+        checks["scheme"] = scheme == "https" or host == "127.0.0.1"
+        checks["host"] = len(host) <= 253 and (not re.fullmatch({{ _import_numeric_host | to_json }}, host)
+            or bool(re.fullmatch({{ _import_ipv4 | to_json }}, host) and max(map(int, host.split("."))) <= 255))
+        checks["sameport"] = not explicit_port or explicit_port == port
+        checks["samepath"] = url_path in (None, "/") or url_path.rstrip("/") == path.rstrip("/")
+
+# 前置字段错误时跳过依赖它的检查，只报告可独立判定的问题。
+result = dict.fromkeys({{ _import_messages.keys() | list | to_json }}, True)
+result.update(checks)
+print(json.dumps(result))

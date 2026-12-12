@@ -130,10 +130,20 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 
 也可将额外变量写成 `-e '{"xui_import_host_key":"ssh-ed25519 AAAA…"}'`，填入完整公钥。登记会经过代理获取协商的公钥、核对指纹、严格握手验证，再向 OpenSSH 第一份用户 known_hosts 追加一条哈希记录并复核。登记需要支持 `KnownHostsCommand` 的 OpenSSH；使用外部命令管理信任的环境请通过其管理入口登记。重复执行已匹配时显示 `changed=0`。握手测试不验证登录或 sudo 权限。可在 pyenv 环境运行 `python tests/import_host_key.py`，测试通过临时 sshd 的标准输入输出完成，不监听网络端口。
 
+### 只读核对安装结果格式
+
+已确认 SSH 登录成功时，可单独运行字段诊断。它沿用严格主机密钥检查和 SSH Vault 认证，在节点内读取安装结果，只返回固定字段的布尔判定。命令只选择 hk02，跳过登录探测、面板请求、加密和发布。需要 sudo 时加 `-b`，需要交互式 sudo 密码时再加 `-K`。
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml --limit hk02 --tags import_format --check --vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"
+```
+
+如果 SSH Vault 使用独立密码，将密码文件参数替换为 `--ask-vault-pass`。字段诊断要求节点上有 Python 3。收到字段错误时按中文提示核对相应配置；收到读取失败时，先核对节点上的文件权限和提权方式。格式通过只表示文件符合导入策略。
+
 ### 导入校验与输出
 
 - 预演仍需读取节点文件、验证密码格式、在内存中加密和比对已有文件，不创建输出目录或文件。文件上限 64 KiB。仅按行读取数据，支持 `KEY=value`、可选 `export`、成对单引号或双引号及令牌尾部的 `=`。不执行命令、不展开变量、不支持转义、多行值和行尾注释。四项必须各出现一次且非空。忽略其它键，包括 `XUI_USERNAME`、`XUI_PASSWORD`，不会用它们登录 SSH 或面板。
-- `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与该值一致（忽略末尾斜杠）。`xui_api_base_path` 保留该值，须以斜杠开头，每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
+- `XUI_ACCESS_URL` 必须明确使用 HTTPS 或仅限 127.0.0.1 的 HTTP。接受 ASCII 主机名或 IPv4，拒绝用户信息、查询和片段。用 `XUI_PANEL_PORT`（1 至 65535）补齐或核对端口，去掉路径后生成 `xui_api_origin`。URL 只有根路径或没有路径时使用 `XUI_WEB_BASE_PATH`，其它路径须与规范化后的基础路径一致（忽略末尾斜杠）。对于缺少开头斜杠的非空路径，导入会补一个 `/` 后再校验并写入 `xui_api_base_path`。已有开头斜杠的路径保持原样。每段仅含字母、数字、下划线、连字符或波浪号，不含 `panel/api`。`XUI_API_TOKEN` 原样映射为 `xui_api_token`，只允许字母、数字、`._~+/-` 和末尾的 `=` 填充。首次使用 config.yml 前务必独立核对地址归属。
 - 主机别名用字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 inventory 目录须归当前用户所有且组和其他人不可写。host_vars 目录权限 0700，文件 0600。使用支持硬链接和 `link` 命令的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
 - 仅暂存密文并用硬链接原子创建。解密后 YAML 文本完全相同则不变，已有其它内容、同名目录、无扩展名文件、.yaml、.json 或链接均报错保留。出现冲突时先人工核对，通过 `ansible-vault edit` 维护，或将旧文件安全移出变量目录后重新导入。失败节点不会回滚其它节点。后续加载该清单的剧本（包括 manage.yml）需要加 `--vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
 - 在上述 pyenv 环境运行 `python tests/import_smoke.py` 即可离线验证，测试使用隔离的 HOME、临时清单和合成数据。

@@ -180,12 +180,16 @@ def test(tmp):
     shutil.rmtree(project / "host_vars")
     hosts.clear()
 
-    first = add("ui1", SOURCE)
+    first = add("ui1", SOURCE.replace(f'WEB_BASE_PATH = "{PATH}"', f'WEB_BASE_PATH = "{PATH[1:]}"'))
     add("ui2", SOURCE.replace("https://ui.example:2053", "http://127.0.0.1")
         .replace(PATH, "/").replace(TOKEN, "true"))
     add("excluded", SOURCE)
     selected = ["--limit", "ui1,ui2"]
     run("--syntax-check")
+    format_args = ("--tags", "import_format", "--check")
+    assert "changed=0" in run(*format_args, *selected)
+    assert not dest.exists()
+    assert "请使用 --tags import_format --check" in run("--tags", "import_format", *selected, fail=True)
     assert "安装结果须是" in run("--limit", "ui1", "-e", "xui_install_result=/missing-synthetic-result",
                                   "--check", fail=True)
     assert "changed=1" in run("--check", *selected)
@@ -225,9 +229,24 @@ def test(tmp):
         SOURCE.replace("ui.example", "user@ui.example"), SOURCE.replace(PATH, "/?q=1"),
     ]):
         add(f"bad{i}", data)
+    add("reserved", SOURCE.replace(f'WEB_BASE_PATH = "{PATH}"', 'WEB_BASE_PATH = "panel/api/"'))
+    add("blankpath", SOURCE.replace(f'WEB_BASE_PATH = "{PATH}"', 'WEB_BASE_PATH = ""'))
+    add("host", SOURCE.replace("ui.example", "256.0.0.1"))
+    add("scheme", SOURCE.replace("https:", "http:"))
+    add("token", SOURCE.replace(TOKEN, "SyntheticInvalidToken=" + "middle"))
     add("../escape", SOURCE)
     add("good", SOURCE)
-    run(fail=True)
+    before = {f.name: f.read_bytes() for f in dest.iterdir()}
+    diagnostics = run(*format_args, "--limit", "!../escape", fail=True)
+    assert {f.name: f.read_bytes() for f in dest.iterdir()} == before
+    formal = run(fail=True)
+    for output in (diagnostics, formal):
+        for message in ("XUI_PANEL_PORT 端口无效", "XUI_ACCESS_URL 端口与", "XUI_ACCESS_URL 格式无效",
+                        "XUI_ACCESS_URL 的 HTTP", "XUI_ACCESS_URL 主机名", "XUI_WEB_BASE_PATH 路径无效",
+                        "XUI_ACCESS_URL 路径与", "XUI_API_TOKEN 格式无效", "XUI_API_TOKEN 必须恰有一个",
+                        "XUI_PANEL_PORT 必须恰有一个"):
+            assert message in output, message
+        assert "SyntheticInvalidToken" not in output
     assert (dest / "good.yml").is_file()
     assert not (inventory / "escape.yml").exists()
     assert sorted(p.name for p in dest.iterdir()) == ["good.yml", "ui1.yml", "ui2.yml"]

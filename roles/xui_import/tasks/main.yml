@@ -1,11 +1,19 @@
 ---
+- name: 只允许通过预演进行远端格式诊断
+  ansible.builtin.assert:
+    that:
+      - ansible_check_mode
+      - "'import_format' in ansible_run_tags"
+    fail_msg: 请使用 --tags import_format --check 运行只读诊断。
+  tags: [never, import_format]
+
 - name: 在读取凭据前核对 SSH 主机身份
   ansible.builtin.import_tasks: host_key.yml
-  tags: [ssh_host_key, ssh_login]
+  tags: [ssh_host_key, ssh_login, import_format]
 
 - name: 检查控制端目录与密码文件
   ansible.builtin.import_tasks: preflight.yml
-  tags: [ssh_login]
+  tags: [ssh_login, import_format]
   delegate_to: localhost
   become: false
   vars:
@@ -30,3 +38,7 @@
   vars:
     ansible_connection: local
     ansible_become: false
+
+- name: 仅在远端检查字段格式
+  ansible.builtin.import_tasks: format.yml
+  tags: [never, import_format]

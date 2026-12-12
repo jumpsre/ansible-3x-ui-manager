@@ -11,3 +11,23 @@ _import_assignment: >-
   ^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*(["']?)([^"'\s]*)\2[ \t]*\Z
 _import_url: >-
   ^(https?)://([A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:[.][A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*)(?::([1-9][0-9]{0,4}))?(/(?:[A-Za-z0-9_~-]+/)*[A-Za-z0-9_~-]*)?\Z
+# 正式导入与远端只读诊断共享字段语法，均使用整串匹配。
+_import_port: '^[1-9][0-9]{0,4}\Z'
+_import_numeric_host: '^[0-9.]+\Z'
+_import_ipv4: '^(0|[1-9][0-9]{0,2})([.](0|[1-9][0-9]{0,2})){3}\Z'
+_import_path: '^/([A-Za-z0-9_~-]+/)*[A-Za-z0-9_~-]*\Z'
+_import_reserved_path: '(?i)/panel/api(/|$)'
+_import_token: '^[A-Za-z0-9._~+/-]+=*\Z'
+_import_messages:
+  url_assignment: XUI_ACCESS_URL 必须恰有一个合法赋值，请核对键名、引号及重复行。
+  port_assignment: XUI_PANEL_PORT 必须恰有一个合法赋值，请核对键名、引号及重复行。
+  path_assignment: XUI_WEB_BASE_PATH 必须恰有一个合法赋值，请核对键名、引号及重复行。
+  token_assignment: XUI_API_TOKEN 必须恰有一个合法赋值，请核对键名、引号及重复行。
+  url: XUI_ACCESS_URL 格式无效，请使用带协议的 ASCII 主机名或 IPv4 地址，去掉用户信息、查询或片段并检查端口和路径语法。
+  scheme: XUI_ACCESS_URL 的 HTTP 目标不符合要求，请使用 HTTPS，或核实目标确为允许的本机回环地址。
+  host: XUI_ACCESS_URL 主机名或 IPv4 地址不规范，请核对域名或十进制 IPv4 地址。
+  port: XUI_PANEL_PORT 端口无效，请填写有效范围内且无前导零的十进制端口。
+  sameport: XUI_ACCESS_URL 端口与 XUI_PANEL_PORT 不一致，请核对两处配置。
+  path: XUI_WEB_BASE_PATH 路径无效，请使用根路径或合法路径段，移除空段、点段和保留的面板 API 路径。
+  samepath: XUI_ACCESS_URL 路径与 XUI_WEB_BASE_PATH 不一致，请核对两处基础路径。
+  token: XUI_API_TOKEN 格式无效，请核对原始令牌的字符和末尾填充。

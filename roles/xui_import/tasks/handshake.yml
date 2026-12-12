@@ -2,6 +2,7 @@
 - name: 固定严格检查并保留已有连接参数
   ansible.builtin.set_fact:
     ansible_ssh_args: >-
+      {{ '-o ConnectionAttempts=1 -o NumberOfPasswordPrompts=1' if 'import_format' in ansible_run_tags else '' }}
       -o StrictHostKeyChecking=yes -o NoHostAuthenticationForLocalhost=no -o UpdateHostKeys=no -o ControlMaster=no -o ControlPath=none
       {{ lookup('ansible.builtin.config', 'ssh_args', plugin_type='connection', plugin_name='ssh') }}
     ansible_ssh_host_key_checking: true
