@@ -4,9 +4,9 @@ xui_import_ssh:
   children:
     xui: {}
   vars:
-    ansible_port: "{{ _import_ssh.port }}"
-    ansible_ssh_common_args: "{{ _import_ssh.common_args }}"
-    ansible_password: "{{ _import_ssh.password }}"
+    ansible_port: "{{ _import_route.port }}"
+    ansible_ssh_common_args: "{{ _import_route.common_args }}"
+    ansible_password: "{{ _import_ssh.password | default('') }}"
     ansible_ssh_args: -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -S none
     ansible_ssh_host_key_checking: true
     ansible_ssh_retries: 0

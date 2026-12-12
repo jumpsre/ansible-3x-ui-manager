@@ -25,22 +25,17 @@
         that: (_ssh_vault.content | b64decode).startswith('$ANSIBLE_VAULT;')
       no_log: true
 
-    - name: 只保留端口、代理参数和登录密码
+    - name: 只保留 SSH 登录密码
       vars:
-        connection_data: "{{ lookup('ansible.builtin.file', _ssh_dir ~ '/main.yml') | from_yaml }}"
         credentials: "{{ lookup('ansible.builtin.unvault', _ssh_dir ~ '/vault.yml') | string | from_yaml }}"
       ansible.builtin.set_fact:
         _import_ssh:
-          port: "{{ connection_data.ansible_port }}"
-          common_args: "{{ connection_data.ansible_ssh_common_args }}"
           password: "{{ credentials.vault_ssh_password }}"
       no_log: true
 
     - name: 校验 SSH 参数类型
       ansible.builtin.assert:
         that:
-          - _import_ssh.port is integer and 0 < _import_ssh.port <= 65535
-          - _import_ssh.common_args is string
           - _import_ssh.password is string and _import_ssh.password | length > 0
       no_log: true
   rescue:

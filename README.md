@@ -93,7 +93,7 @@ ansible-inventory -i inventory/local.yml --vault-password-file "$XUI_VAULT_PASSW
 
 ### 可选：导入时复用全局 SSH 连接设置
 
-如果端口、代理和登录密码由已有的全局组变量提供，禁用变量插件后单独使用 `local.yml` 会丢失这些设置。可在仓库根目录按以下顺序指定两个清单。先按上文设置 `XUI_VAULT_PASSWORD_FILE`，通过可信渠道核对目标主机密钥并登记在本机 known_hosts。以下预演会连接选定节点。
+如果端口、代理和登录密码由已有的全局组变量提供，禁用变量插件后单独使用 `local.yml` 会丢失这些设置。可在仓库根目录按以下顺序指定两个清单。先按上文设置 `XUI_VAULT_PASSWORD_FILE`。以下预演会连接选定节点，先核对 SSH 主机身份，再读取 SSH Vault 和远端安装结果。
 
 ```sh
 ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml \
@@ -104,6 +104,25 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 - 仅在信任以下两个普通文件及其所在目录时使用。路径不得含符号链接。只提取 `inventory/group_vars/all/main.yml` 的 `ansible_port`（整数）和 `ansible_ssh_common_args`（静态字符串，可为空）及整文件加密的 `inventory/group_vars/all/vault.yml` 的 `vault_ssh_password`（非空字符串）。代理命令在控制端执行，勿在参数中放密码。清单启用严格主机密钥检查并禁用连接复用，请勿覆盖这些保护。
 - `import_ssh.yml` 仅供 `import.yml` 使用。它为 `xui` 添加父组，保留 `xui`、子组和主机在清单中指定的覆盖值，仍要求上述两个文件完整。登录用户由清单或 SSH 配置提供。不要用 `-e @文件` 整体加载组变量，这会覆盖主机设置和提权选项。仅用密钥认证时可用上文单清单入口。
 - 仍须在启动前设置 `ANSIBLE_VARS_ENABLED=''`。角色内检查无法阻止启动时的自动加载。不会自动读取其它组变量或已有 host_vars 作为连接设置。路径以剧本目录为准，输出仍在 `inventory/host_vars/`。
+
+### 首次登记或排查 SSH 主机密钥
+
+以下命令只检查所选节点，无需 SSH 或 Vault 密码。使用与导入相同的清单、端口、代理和 OpenSSH 配置，支持 `HostKeyAlias` 以及加哈希的 known_hosts。使用单清单时去掉 `-i import_ssh.yml`。普通导入会自动做同样的检查。
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml --limit hk02 --tags ssh_host_key
+```
+
+- **缺少可信记录**。登录服务商网页控制台或物理控制台，执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub -E sha256`。如果 sshd 配置了其它主机密钥，可用 `sshd -T | awk '$1=="hostkey"{print $2}'` 查找路径，对与协商算法一致的 **.pub** 文件执行上述命令。也可以请可信运维人员通过独立渠道提供该公钥。将下面的占位值换成控制台给出的完整指纹；追加 `--check` 可先预演。
+- **密钥冲突或已撤销**。在控制台核对目标地址、端口和换钥记录，由管理员处理原有信任。角色保留已有条目。
+- **网络或代理错误**。核对代理监听端口、跳板及其已有信任。OpenSSH 的 `ProxyJump` 跳板有独立的 Host 配置，需设置 `BatchMode yes`、`StrictHostKeyChecking yes`、`UpdateHostKeys no`、`ControlPath none`。自定义 `ProxyCommand` 须来自可信配置，可非交互执行；如它调用 SSH，同样要为该跳板启用这些设置。
+- **旧备份**。可在控制端用 `ssh-keygen -F '[实际地址]:端口' -lf ~/.ssh/known_hosts.old` 查询已知可信备份，也支持哈希记录。使用 `HostKeyAlias` 时按 OpenSSH 实际查询名称检索。确认备份来源、目标和密钥仍可信后可使用该指纹；不必恢复整个文件。
+
+```sh
+ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.yml import.yml --limit hk02 --tags ssh_host_key -e 'xui_import_host_key=SHA256:替换为独立核验的指纹'
+```
+
+也可将额外变量写成 `-e '{"xui_import_host_key":"ssh-ed25519 AAAA…"}'`，填入完整公钥。登记会经过代理获取协商的公钥、核对指纹、严格握手验证，再向 OpenSSH 第一份用户 known_hosts 追加一条哈希记录并复核。登记需要支持 `KnownHostsCommand` 的 OpenSSH；使用外部命令管理信任的环境请通过其管理入口登记。重复执行已匹配时显示 `changed=0`。握手测试不验证登录或 sudo 权限。可在 pyenv 环境运行 `python tests/import_host_key.py`，测试通过临时 sshd 的标准输入输出完成，不监听网络端口。
 
 ### 导入校验与输出
 

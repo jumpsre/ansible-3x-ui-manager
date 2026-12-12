@@ -1,0 +1,46 @@
+---
+- name: 固定严格检查并保留已有连接参数
+  ansible.builtin.set_fact:
+    ansible_ssh_args: >-
+      -o StrictHostKeyChecking=yes -o NoHostAuthenticationForLocalhost=no -o UpdateHostKeys=no -o ControlMaster=no -o ControlPath=none
+      {{ lookup('ansible.builtin.config', 'ssh_args', plugin_type='connection', plugin_name='ssh') }}
+    ansible_ssh_host_key_checking: true
+  no_log: true
+
+- name: 按 SSH 插件优先级解析当前节点的连接参数
+  ansible.builtin.set_fact:
+    _import_probe: >-
+      {{ dict(_options | zip(query('ansible.builtin.config', *_options, plugin_type='connection', plugin_name='ssh'))) }}
+  vars:
+    _options: [host, port, remote_user, ssh_args, ssh_common_args, ssh_extra_args, ssh_executable, host_key_checking]
+  no_log: true
+
+- name: 在控制端进行限时无密码握手
+  ansible.builtin.command:
+    argv: ["{{ ansible_playbook_python }}", "{{ role_path }}/files/host_key.py"]
+    stdin: >-
+      {{ dict(options=_import_probe, pin=xui_import_host_key | default(''),
+              check=ansible_check_mode, host=inventory_hostname) | to_json }}
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+  check_mode: false
+  register: _import_handshake
+  failed_when: false
+  changed_when: _import_handshake.rc == 3
+  no_log: true
+
+- name: 报告主机密钥检查结果
+  ansible.builtin.assert:
+    that: _import_handshake.rc in [0, 3]
+    fail_msg: "{{ _import_handshake.stdout | default('控制端 SSH 检查未完成', true) }}"
+    success_msg: "{{ _import_handshake.stdout }}"
+
+- name: 预演登记后提示完成实际登记再导入
+  ansible.builtin.fail:
+    msg: 预演已验证指纹。请先使用 --tags ssh_host_key 去掉 --check 完成登记，再运行导入预演。
+  when:
+    - ansible_check_mode and _import_handshake.rc == 3
+    - "'ssh_host_key' not in ansible_run_tags"

@@ -1,0 +1,38 @@
+---
+- name: 仅加载控制端的公开连接配置
+  when: inventory_hostname in groups.get('xui_import_ssh', [])
+  delegate_to: localhost
+  become: false
+  vars:
+    ansible_connection: local
+    ansible_become: false
+    route_file: "{{ playbook_dir }}/inventory/group_vars/all/main.yml"
+    route: "{{ lookup('ansible.builtin.file', route_file) | from_yaml }}"
+  block:
+    - name: 确认已关闭变量自动加载并检查配置路径
+      ansible.builtin.assert:
+        that:
+          - lookup('ansible.builtin.config', 'VARIABLE_PLUGINS_ENABLED') | select | list | length == 0
+          - route_file == route_file | realpath and route_file is file
+        fail_msg: 请设置 ANSIBLE_VARS_ENABLED='' 并检查 main.yml，路径不得含符号链接
+
+    - name: 保留端口和代理供清单按主机覆盖
+      ansible.builtin.set_fact:
+        _import_route:
+          port: "{{ route.ansible_port }}"
+          common_args: "{{ route.ansible_ssh_common_args }}"
+      no_log: true
+
+    - name: 校验连接设置
+      ansible.builtin.assert:
+        that:
+          - _import_route.port is integer and 0 < _import_route.port <= 65535
+          - _import_route.common_args is string
+      no_log: true
+
+- name: 检查 SSH 连接的主机身份
+  ansible.builtin.include_tasks:
+    file: handshake.yml
+    apply:
+      tags: [ssh_host_key]
+  when: (ansible_connection | default('ssh')) in ['ssh', 'smart', 'ansible.builtin.ssh']

@@ -1,4 +1,8 @@
 ---
+- name: 在读取凭据前核对 SSH 主机身份
+  ansible.builtin.import_tasks: host_key.yml
+  tags: [ssh_host_key]
+
 - name: 检查控制端目录与密码文件
   ansible.builtin.import_tasks: preflight.yml
   delegate_to: localhost
