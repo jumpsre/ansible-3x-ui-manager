@@ -4,12 +4,17 @@
   no_log: true
   diff: false
   block:
+    - name: 诊断接口访问权限
+      ansible.builtin.set_fact:
+        _xui_diag: >-
+          {{ '' if (_endpoint in ['server/status', 'setting/all'] or
+             (not ansible_check_mode and (xui_operation | default('')) == 'ipv4' and _endpoint in ['xray/', 'xray/update']))
+             else '当前操作不允许访问面板接口' }}
+
     - name: 校验当前操作的接口访问权限
       ansible.builtin.assert:
-        fail_msg: "当前操作不允许访问该接口"
-        that:
-          - _endpoint in ['server/status','setting/all'] or
-            (not ansible_check_mode and xui_operation == 'ipv4' and _endpoint in ['xray/','xray/update'])
+        fail_msg: "{{ _xui_diag | default('当前操作不允许访问该接口', true) }}"
+        that: _xui_diag | default('', true) == ''
 
     - name: 向面板发送认证请求
       ansible.builtin.uri:
@@ -18,7 +23,7 @@
         headers:
           Authorization: "Bearer {{ xui_api_token }}"
           X-Requested-With: XMLHttpRequest
-        body_format: form-urlencoded
+        body_format: "{{ 'form-urlencoded' if _endpoint == 'xray/update' else omit }}"
         body: "{{ _form if _endpoint == 'xray/update' else omit }}"
         use_netrc: false
         use_proxy: false
@@ -34,11 +39,53 @@
       # 2.19 即使 no_log 也会在失败标题输出 HTTP reason，统一用无正文断言。
       failed_when: false
 
+    - name: 诊断面板接口响应
+      ansible.builtin.set_fact:
+        _xui_diag: >-
+          {%- set st = _response.status | default(0) | int -%}
+          {%- set msg = _response.msg | default('') | string -%}
+          {%- set ct = _response.content_type | default('') | string -%}
+          {%- if st <= 0 -%}
+            {%- if msg is search('(?i)certificate|ssl|tls|self[- ]signed|hostname.*match|unknown ca|ca_path|x509|verify failed') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}），可能是自签证书、私有 CA 未信任、证书主机名/IP 不匹配或 xui_api_ca_path 不可读；请核对节点 CA 信任链或配置 xui_api_ca_path
+            {%- elif msg is search('(?i)timed out|timeout') -%}
+              请求面板接口 {{ _endpoint }} 超时（HTTP 状态 {{ st }}），请检查节点本机访问面板地址的连通性、防火墙或回环路由
+            {%- elif msg is search('(?i)name or service not known|nodename nor servname|temporary failure in name resolution|getaddrinfo|gaierror') -%}
+              请求面板接口 {{ _endpoint }} 时节点本机域名解析失败（HTTP 状态 {{ st }}），请核对节点 DNS 或 xui_api_origin 主机名
+            {%- elif msg is search('(?i)connection refused|no route to host|network is unreachable|connection reset|remote end closed|badstatusline|incomplete read|eof occurred') -%}
+              请求面板接口 {{ _endpoint }} 连接失败（HTTP 状态 {{ st }}，可能被拒绝或中断），请核对面板是否已监听对应协议/端口及节点本机防火墙
+            {%- elif msg is search('(?i)no such file|permission denied|cannot open|failed to load') -%}
+              请求面板接口 {{ _endpoint }} 前读取本地文件失败（HTTP 状态 {{ st }}），请检查 xui_api_ca_path 是否存在且当前权限可读
+            {%- else -%}
+              请求面板接口 {{ _endpoint }} 时网络或传输异常（HTTP 状态 {{ st }}），请检查节点本机到面板的网络、TLS 证书与服务运行状态
+            {%- endif -%}
+          {%- elif st in [301, 302, 303, 307, 308] -%}
+            请求面板接口 {{ _endpoint }} 返回重定向（HTTP {{ st }}，已禁止自动跟随），请核对 xui_api_origin 协议（HTTPS/HTTP）、xui_api_base_path 及反向代理或登录跳转配置
+          {%- elif st == 401 -%}
+            面板接口 {{ _endpoint }} 返回 HTTP 401（认证失败），请核对 xui_api_token 是否有效、已启用且属于当前节点面板
+          {%- elif st == 403 -%}
+            面板接口 {{ _endpoint }} 返回 HTTP 403（权限不足或被拒绝），请确认令牌权限范围（3.12.0 的 setting/all 与 xray 接口需要 admin 令牌，不能使用 monitor 或 node-admin）及访问控制策略
+          {%- elif st == 404 -%}
+            面板接口 {{ _endpoint }} 返回 HTTP 404（接口不存在），请核对 xui_api_base_path、面板端口及 3x-ui 版本是否提供 /panel/api/{{ _endpoint }}
+          {%- elif st == 405 -%}
+            面板接口 {{ _endpoint }} 返回 HTTP 405（请求方法不被允许），请核对 3x-ui 版本或反向代理路由配置
+          {%- elif st != 200 -%}
+            面板接口 {{ _endpoint }} 返回非预期状态码（HTTP {{ st }}），请核对面板服务、令牌及反向代理状态
+          {%- elif _response.json | default(none) is not mapping -%}
+            {%- if ct is search('(?i)text/html') -%}
+              面板接口 {{ _endpoint }} 返回 HTTP 200 但响应为 HTML 页面而非 JSON（可能命中登录页或错误路径），请核对 xui_api_base_path、令牌认证与面板版本
+            {%- else -%}
+              面板接口 {{ _endpoint }} 返回 HTTP 200 但响应不是有效的 JSON 对象，请核对面板接口与反向代理配置
+            {%- endif -%}
+          {%- elif _response.json.success | default(false) is not sameas true -%}
+            面板接口 {{ _endpoint }} 返回 HTTP 200，但业务状态 success 不为 true，请核对面板令牌权限、面板状态及接口兼容性
+          {%- elif _endpoint != 'xray/update' and _response.json.obj | default(none) is none -%}
+            面板接口 {{ _endpoint }} 返回成功但缺少 obj 数据载荷，请核对面板版本与接口响应结构
+          {%- else -%}
+            {{ '' }}
+          {%- endif -%}
+
     - name: 确认 HTTP 状态码为 200 且面板返回成功
       ansible.builtin.assert:
-        fail_msg: "面板拒绝请求或响应无效"
-        that:
-          - _response.status | default(0) == 200
-          - _response.json | default(none) is mapping
-          - _response.json.success | default(false) is sameas true
-          - _endpoint == 'xray/update' or _response.json.obj | default(none) is not none
+        fail_msg: "{{ _xui_diag | default('面板拒绝请求或响应无效', true) }}"
+        that: _xui_diag | default('', true) == ''

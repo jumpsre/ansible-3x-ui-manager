@@ -1,23 +1,95 @@
 ---
 # tcp 表属于整个网络命名空间。只有 fd 中同 inode 的监听才归该进程。
-- name: 采集套接字描述符和 IPv4、IPv6 监听表
+- name: 安全采集套接字描述符
+  no_log: true
+  block:
+    - name: 采集进程套接字描述符
+      ansible.builtin.command:
+        argv: [find, "{{ owner }}/fd", -type, l, -exec, readlink, '{}', '+']
+      check_mode: false
+      changed_when: false
+      register: _xui_fd
+      retries: 3
+      delay: 1
+      until: (_xui_fd.rc | default(-1)) == 0 or (_xui_fd.stderr | default('')) is search('(?i)permission denied|operation not permitted|eacces')
+  rescue:
+    - name: 诊断套接字描述符采集失败原因
+      ansible.builtin.set_fact:
+        _xui_diag: >-
+          {%- set err = ((_xui_fd.msg | default('')) ~ ' ' ~ (_xui_fd.stderr | default('')) ~ ' ' ~ (ansible_failed_result.msg | default(''))) | string -%}
+          {%- if err is search('(?i)permission denied|operation not permitted|eacces|sudo|become') -%}
+          节点权限不足，无法读取进程套接字描述符 /proc/<PID>/fd，请使用 -b（需密码时 -b -K）重试
+          {%- else -%}
+          无法采集进程套接字描述符 /proc/<PID>/fd（进程可能已退出、重启或处于短连接高频变动状态）
+          {%- endif -%}
+
+    - name: 采集进程套接字描述符失败
+      ansible.builtin.fail:
+        msg: "{{ _xui_diag }}"
+
+- name: 读取 IPv4 TCP 监听表
   ansible.builtin.command:
-    argv: "{{ item }}"
-  loop:
-    - [find, "{{ owner }}/fd", -type, l, -exec, readlink, '{}', '+']
-    - [cat, "{{ owner }}/net/tcp"]
-    - [cat, "{{ owner }}/net/tcp6"]
+    argv: [cat, "{{ owner }}/net/tcp"]
   check_mode: false
   changed_when: false
-  register: _xui_sockets
+  failed_when: false
+  register: _xui_tcp
+  no_log: true
 
-- name: 确认两张 TCP 监听表均可读取
+- name: 检查 IPv6 TCP 监听表是否存在
+  ansible.builtin.stat:
+    path: "{{ owner }}/net/tcp6"
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: _xui_tcp6_stat
+  failed_when: false
+  no_log: true
+
+- name: 读取 IPv6 TCP 监听表
+  ansible.builtin.command:
+    argv: [cat, "{{ owner }}/net/tcp6"]
+  when: _xui_tcp6_stat.stat.exists | default(false)
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  register: _xui_tcp6
+  no_log: true
+
+- name: 诊断 TCP 监听表读取状态
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set tcp_err = ((_xui_tcp.msg | default('')) ~ ' ' ~ (_xui_tcp.stderr | default(''))) | string -%}
+      {%- set tcp6_err = ((_xui_tcp6.msg | default('')) ~ ' ' ~ (_xui_tcp6.stderr | default(''))) | string -%}
+      {%- if (_xui_tcp.rc | default(-1)) != 0 -%}
+        {%- if tcp_err is search('(?i)permission denied|operation not permitted|eacces') -%}
+        节点权限不足，无法读取 IPv4 TCP 监听表 /proc/<PID>/net/tcp，请使用 -b（需密码时 -b -K）重试
+        {%- else -%}
+        无法读取 IPv4 TCP 监听表 /proc/<PID>/net/tcp（进程可能已退出或非标准 Linux /proc 环境）
+        {%- endif -%}
+      {%- elif (_xui_tcp.stdout_lines | default([]) | length) == 0 or 'inode' not in _xui_tcp.stdout_lines[0] -%}
+      IPv4 TCP 监听表 /proc/<PID>/net/tcp 格式不正确，无法解析监听端口
+      {%- elif (_xui_tcp6_stat.stat.exists | default(false)) and (_xui_tcp6.rc | default(-1)) != 0 -%}
+        {%- if tcp6_err is search('(?i)permission denied|operation not permitted|eacces') -%}
+        节点权限不足，无法读取 IPv6 TCP 监听表 /proc/<PID>/net/tcp6，请使用 -b（需密码时 -b -K）重试
+        {%- else -%}
+        无法读取 IPv6 TCP 监听表 /proc/<PID>/net/tcp6
+        {%- endif -%}
+      {%- elif (_xui_tcp6_stat.stat.exists | default(false)) and ((_xui_tcp6.stdout_lines | default([]) | length) == 0 or 'inode' not in _xui_tcp6.stdout_lines[0]) -%}
+      IPv6 TCP 监听表 /proc/<PID>/net/tcp6 格式不正确，无法解析监听端口
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
+- name: 确认 TCP 监听表均可读取
+  no_log: true
   ansible.builtin.assert:
-    fail_msg: "TCP 监听表不可读或格式不正确"
-    that:
-      - "'inode' in _xui_sockets.results[1].stdout_lines[0]"
-      - "'inode' in _xui_sockets.results[2].stdout_lines[0]"
+    fail_msg: "{{ _xui_diag | default('TCP 监听表不可读或格式不正确', true) }}"
+    that: _xui_diag | default('', true) == ''
 
 - name: 区分目标进程和网络命名空间的监听端口
+  no_log: true
   ansible.builtin.set_fact:
     _xui_ports: "{{ lookup('template', 'ports.json.j2') | from_json }}"

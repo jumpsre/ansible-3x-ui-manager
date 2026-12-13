@@ -4,12 +4,33 @@
   vars:
     _endpoint: server/status
 
+- name: 诊断面板版本和核心状态
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set obj = _response.json.obj | default(none) -%}
+      {%- if obj is not mapping -%}
+      server/status 返回的 obj 不是对象，无法识别面板版本与核心状态
+      {%- elif 'panelVersion' not in obj or obj.panelVersion is not string or obj.panelVersion | length == 0 -%}
+      server/status 响应缺少 panelVersion 字段（当前仅支持 3x-ui {{ _xui_supported_versions | join('、') }}，请核对节点面板版本是否为受支持的 3.x 版本）
+      {%- elif obj.panelVersion not in _xui_supported_versions -%}
+      {%- set safe_ver = obj.panelVersion if (obj.panelVersion is match(_xui_safe_version_re)) else '<非常规格式>' -%}
+      不支持当前面板版本（检测到 panelVersion={{ safe_ver }}，当前仅支持 {{ _xui_supported_versions | join('、') }}）
+      {%- elif 'xray' not in obj or obj.xray is not mapping or 'state' not in obj.xray or obj.xray.state is not string -%}
+      server/status 响应缺少 xray.state 字段，无法确认核心状态
+      {%- elif obj.xray.state not in ['running', 'stop', 'error'] -%}
+      {%- set safe_state = obj.xray.state if (obj.xray.state in _xui_safe_core_states) else '<异常值>' -%}
+      不支持当前核心状态（检测到 xray.state={{ safe_state }}，仅支持 running、stop、error）
+      {%- elif 'version' not in obj.xray or obj.xray.version is not string -%}
+      server/status 响应缺少 xray.version 字段
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
 - name: 校验面板版本和核心状态
   ansible.builtin.assert:
-    fail_msg: "不支持该面板版本或核心状态"
-    that:
-      - _response.json.obj.panelVersion in ['3.4.2','3.12.0']
-      - _response.json.obj.xray.state in ['running','stop','error']
+    fail_msg: "{{ _xui_diag | default('不支持该面板版本或核心状态', true) }}"
+    that: _xui_diag | default('', true) == ''
   no_log: true
 
 - name: 提取面板版本、核心版本和运行状态

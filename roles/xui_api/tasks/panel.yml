@@ -1,35 +1,135 @@
 ---
-- name: 获取面板主进程编号
-  ansible.builtin.command:
-    argv: [systemctl, show, -p, MainPID, --value, "{{ _xui_unit }}"]
-    chdir: "{{ _xui_home }}"
-  register: _xui_pid
-  check_mode: false
-  changed_when: false
-  retries: 3
-  delay: 1
-  until: _xui_pid.rc == 0 and _xui_pid.stdout is match('^[0-9]+$') and _xui_pid.stdout | int > 1
+- name: 安全获取面板主进程编号
+  no_log: true
+  block:
+    - name: 获取面板主进程编号
+      ansible.builtin.command:
+        argv: [systemctl, show, -p, MainPID, --value, "{{ _xui_unit }}"]
+      register: _xui_pid
+      check_mode: false
+      changed_when: false
+      retries: 3
+      delay: 1
+      until: (_xui_pid.rc | default(-1)) == 0 and (_xui_pid.stdout | default('')) is match('^[0-9]+$') and (_xui_pid.stdout | default('0') | int) > 1
+  rescue:
+    - name: 诊断面板主进程编号获取失败原因
+      ansible.builtin.set_fact:
+        _xui_diag: >-
+          {%- set err = ((_xui_pid.msg | default('')) ~ ' ' ~ (_xui_pid.stderr | default('')) ~ ' ' ~ (ansible_failed_result.msg | default(''))) | string -%}
+          {%- if err is search('(?i)sudo|become|escalation|privilege|permission denied|access denied|interactive authentication|polkit') -%}
+            节点权限不足，无法通过 systemctl 查询 {{ _xui_unit }} 主进程（MainPID），请核对权限或使用 -b（需密码时 -b -K）
+          {%- elif _xui_pid is not defined or _xui_pid.rc is not defined -%}
+            无法执行 systemctl 查询 {{ _xui_unit }} 主进程，请核对 systemd、sudo 授权及远端环境
+          {%- elif _xui_pid.rc != 0 -%}
+            执行 systemctl show 查询 {{ _xui_unit }} 失败（退出码 {{ _xui_pid.rc }}），请核对服务名 xui_service 与 systemd 运行状态
+          {%- else -%}
+            本机 systemd 服务 {{ _xui_unit }} 未运行或无有效主进程（MainPID 无效或为 0），请先确认面板服务在节点上处于启动状态
+          {%- endif -%}
+
+    - name: 核对面板主进程编号
+      ansible.builtin.fail:
+        msg: "{{ _xui_diag }}"
 
 - name: 确定面板进程目录
+  no_log: true
   ansible.builtin.set_fact:
-    _xui_panel: "{{ _xui_proc }}/{{ _xui_pid.stdout }}"
+    _xui_panel: "{{ _xui_proc }}/{{ _xui_pid.stdout | trim }}"
 
-- name: 读取本机面板的服务状态、运行路径和版本
+- name: 查询本机面板服务激活状态
   ansible.builtin.command:
-    argv: "{{ item }}"
-    chdir: "{{ _xui_home }}"
-  loop:
-    - [systemctl, is-active, "{{ _xui_unit }}"]
-    - [readlink, "{{ _xui_panel }}/exe", "{{ _xui_panel }}/cwd"]
-    - ["{{ _xui_home }}/x-ui", -v]
-  register: _xui_info
+    argv: [systemctl, is-active, "{{ _xui_unit }}"]
+  register: _xui_active
   check_mode: false
   changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: 读取面板进程可执行文件路径
+  ansible.builtin.command:
+    argv: [readlink, "{{ _xui_panel }}/exe"]
+  register: _xui_exe
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: 读取面板进程工作目录
+  ansible.builtin.command:
+    argv: [readlink, "{{ _xui_panel }}/cwd"]
+  register: _xui_cwd
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: 检查面板进程目录权限（仅在读取失败时）
+  when: (_xui_exe.rc | default(-1)) != 0 or (_xui_cwd.rc | default(-1)) != 0
+  no_log: true
+  block:
+    - name: 检查面板可执行链接是否存在
+      ansible.builtin.stat:
+        path: "{{ _xui_panel }}/exe"
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: _xui_exe_stat
+      failed_when: false
+
+    - name: 读取当前有效用户编号
+      ansible.builtin.command:
+        argv: [id, -u]
+      register: _xui_euid
+      check_mode: false
+      changed_when: false
+      failed_when: false
+
+- name: 读取本机面板二进制版本
+  ansible.builtin.command:
+    argv: ["{{ _xui_home }}/x-ui", -v]
+    chdir: "{{ _xui_home }}"
+  register: _xui_binver
+  check_mode: false
+  changed_when: false
+  failed_when: false
+  no_log: true
+
+- name: 诊断本机面板状态、运行路径和 API 版本
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set proc_err = ((_xui_exe.msg | default('')) ~ ' ' ~ (_xui_exe.stderr | default('')) ~ ' ' ~ (_xui_cwd.msg | default('')) ~ ' ' ~ (_xui_cwd.stderr | default(''))) | string -%}
+      {%- set bin_err = ((_xui_binver.msg | default('')) ~ ' ' ~ (_xui_binver.stderr | default(''))) | string -%}
+      {%- set exe_out = _xui_exe.stdout | default('') | string -%}
+      {%- set cwd_out = _xui_cwd.stdout | default('') | string -%}
+      {%- set bin_out = _xui_binver.stdout | default('') | trim -%}
+      {%- if (_xui_active.rc | default(-1)) != 0 or (_xui_active.stdout | default('') | trim) != 'active' -%}
+      本机 systemd 服务 {{ _xui_unit }} 未处于 active 状态，无法确认当前运行面板
+      {%- elif (_xui_exe.rc | default(-1)) != 0 or (_xui_cwd.rc | default(-1)) != 0 -%}
+        {%- if proc_err is search('(?i)permission denied|operation not permitted|eacces|sudo|become') or ((_xui_exe_stat.stat.exists | default(false)) and (_xui_euid.stdout | default('1') | trim) != '0') -%}
+        节点权限不足，无法读取面板进程目录 /proc/<MainPID>/exe 或 cwd（非 root 用户通常需要提权），请使用 -b（需密码时 -b -K）重试
+        {%- else -%}
+        无法读取面板进程目录 /proc/<MainPID>/exe 或 cwd，面板进程可能已重启、退出，或非标准 Linux /proc 环境
+        {%- endif -%}
+      {%- elif exe_out.endswith(' (deleted)') -%}
+      面板运行中的二进制文件已被替换但尚未重启（/proc/<MainPID>/exe 已标记 deleted），请先重启 {{ _xui_unit }} 后重试
+      {%- elif exe_out != (_xui_home ~ '/x-ui') or cwd_out != _xui_home -%}
+      本机面板进程运行路径或工作目录与标准安装目录 {{ _xui_home }} 不一致，请核对 3x-ui 安装路径与 systemd 单元配置
+      {%- elif (_xui_binver.rc | default(-1)) != 0 -%}
+        {%- if bin_err is search('(?i)permission denied|eacces|errno 13') -%}
+        节点权限不足，无法执行 {{ _xui_home }}/x-ui -v，请使用 -b（需密码时 -b -K）重试
+        {%- else -%}
+        无法执行 {{ _xui_home }}/x-ui -v 校验本机面板版本，请核对安装目录与可执行文件权限
+        {%- endif -%}
+      {%- elif bin_out != _panel_version -%}
+      {%- set safe_bv = bin_out if (bin_out is match(_xui_safe_version_re)) else '<非常规格式>' -%}
+      本机面板程序版本（x-ui -v={{ safe_bv }}）与 API 返回版本（panelVersion={{ _panel_version }}）不一致，请确认 API 指向本机面板且升级后已重启服务
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
 
 - name: 核对面板状态、运行路径和 API 版本
+  no_log: true
   ansible.builtin.assert:
-    fail_msg: "面板状态、路径或版本与预期不符"
-    that:
-      - _xui_info.results[0].stdout == 'active'
-      - _xui_info.results[1].stdout_lines == [_xui_home ~ '/x-ui', _xui_home]
-      - _xui_info.results[2].stdout == _panel_version
+    fail_msg: "{{ _xui_diag | default('面板状态、路径或版本与预期不符', true) }}"
+    that: _xui_diag | default('', true) == ''

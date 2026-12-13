@@ -10,15 +10,30 @@
   vars:
     _endpoint: setting/all
 
+- name: 诊断订阅开关和端口取值
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set settings = _response.json.obj | default(none) -%}
+      {%- if settings is not mapping -%}
+      setting/all 返回的 obj 不是对象，无法解析订阅设置
+      {%- elif 'subEnable' not in settings or settings.subEnable is not boolean -%}
+      setting/all 缺少布尔型 subEnable 字段，无法解析订阅开关
+      {%- elif 'webPort' not in settings or not (settings.webPort is integer and 0 < settings.webPort <= 65535) -%}
+      setting/all 中的 webPort 缺失或不是 1 至 65535 的整数
+      {%- elif settings.subEnable is sameas true and ('subPort' not in settings or not (settings.subPort is integer and 0 < settings.subPort <= 65535)) -%}
+      订阅已开启（subEnable=true），但 setting/all 中的 subPort 缺失或不是 1 至 65535 的整数
+      {%- elif settings.subEnable is sameas false and ('subPort' in settings) and (settings.subPort is not none) and (settings.subPort != '') and not (settings.subPort is integer and 0 <= settings.subPort <= 65535) -%}
+      setting/all 中的 subPort 类型或端口范围无效
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
 - name: 校验订阅开关和端口取值
-  vars:
-    settings: "{{ _response.json.obj }}"
+  no_log: true
   ansible.builtin.assert:
-    fail_msg: "订阅开关必须是布尔值，端口必须是 1 至 65535 的整数"
-    that:
-      - settings.subEnable is boolean
-      - settings.subPort is integer and 0 < settings.subPort <= 65535
-      - settings.webPort is integer and 0 < settings.webPort <= 65535
+    fail_msg: "{{ _xui_diag | default('订阅开关必须是布尔值，端口必须是 1 至 65535 的整数', true) }}"
+    that: _xui_diag | default('', true) == ''
 
 # 只提取端口覆盖，避免读取其它环境变量到控制端。
 - name: 检查环境变量是否覆盖面板端口
@@ -27,17 +42,60 @@
   register: _override
   check_mode: false
   changed_when: false
-  failed_when: _override.rc not in [0,1]
+  failed_when: false
+  no_log: true
+
+- name: 诊断环境变量端口覆盖
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set ov_err = ((_override.msg | default('')) ~ ' ' ~ (_override.stderr | default(''))) | string -%}
+      {%- set raw_env = (_override.stdout | default('')).rstrip(_xui_nul) -%}
+      {%- if (_override.rc | default(-1)) not in [0, 1] -%}
+        {%- if ov_err is search('(?i)permission denied|operation not permitted|eacces|sudo|become') -%}
+        节点权限不足，无法读取面板进程环境变量 /proc/<MainPID>/environ，请使用 -b（需密码时 -b -K）重试
+        {%- elif ov_err is search('(?i)invalid option|unrecognized option|illegal option|usage:') -%}
+        节点 grep 不支持 -az 参数，无法读取 /proc/<MainPID>/environ 中的 XUI_PORT 覆盖
+        {%- else -%}
+        读取面板进程环境变量 /proc/<MainPID>/environ 失败，请核对节点权限与 grep 命令
+        {%- endif -%}
+      {%- elif _override.rc == 0 and raw_env != 'XUI_PORT=' and not (raw_env is match(_xui_env_port_re)) -%}
+      面板进程环境变量 XUI_PORT 格式无效，无法确定实际面板端口
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
+- name: 校验环境变量端口覆盖
+  no_log: true
+  ansible.builtin.assert:
+    fail_msg: "{{ _xui_diag | default('面板进程环境变量 XUI_PORT 无效', true) }}"
+    that: _xui_diag | default('', true) == ''
 
 - name: 提取订阅开关和实际端口
+  no_log: true
   ansible.builtin.set_fact:
     _xui_enabled: "{{ _response.json.obj.subEnable }}"
-    _xui_web: "{{ _response.json.obj.webPort if _override.rc == 1 else _override.stdout.rstrip(_xui_nul)[9:] | int }}"
-    _xui_sub: "{{ _response.json.obj.subPort }}"
+    _xui_web: >-
+      {%- set raw_env = (_override.stdout | default('')).rstrip(_xui_nul) -%}
+      {{ (raw_env[9:] | int) if (_override.rc == 0 and raw_env is match(_xui_env_port_re)) else (_response.json.obj.webPort | int) }}
+    _xui_sub_configured: "{{ (_response.json.obj.subPort is defined) and (_response.json.obj.subPort is integer) and (_response.json.obj.subPort > 0) }}"
+    _xui_sub: >-
+      {{ (_response.json.obj.subPort | int) if ((_response.json.obj.subPort is defined) and (_response.json.obj.subPort is integer) and (_response.json.obj.subPort > 0)) else 0 }}
+
+- name: 诊断面板端口和订阅端口关系
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- if not (0 < _xui_web <= 65535) -%}
+      进程环境变量 XUI_PORT 指定的面板端口超出 1 至 65535 有效范围
+      {%- elif _xui_sub_configured and _xui_web == _xui_sub -%}
+      面板端口（webPort/XUI_PORT）与订阅端口（subPort）重叠，无法按独立端口判断订阅状态
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
 
 - name: 确认面板端口有效且与订阅端口不同
+  no_log: true
   ansible.builtin.assert:
-    fail_msg: "面板端口无效或与订阅端口相同"
-    that:
-      - _override.rc == 1 or _override.stdout.rstrip(_xui_nul) is match('^XUI_PORT=[0-9]+\Z')
-      - 0 < _xui_web <= 65535 and _xui_web != _xui_sub
+    fail_msg: "{{ _xui_diag | default('面板端口无效或与订阅端口相同', true) }}"
+    that: _xui_diag | default('', true) == ''

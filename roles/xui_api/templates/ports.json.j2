@@ -1,11 +1,13 @@
-{% set data = _xui_sockets.results %}
+{% set fd_lines = _xui_fd.stdout_lines | default([]) %}
+{% set tcp_lines = (_xui_tcp.stdout_lines | default([]))[1:] %}
+{% set tcp6_lines = (_xui_tcp6.stdout_lines | default([]))[1:] if (_xui_tcp6_stat.stat.exists | default(false)) else [] %}
 {% set ports = namespace(all=[], owned=[]) %}
-{% for line in data[1].stdout_lines[1:] + data[2].stdout_lines[1:] %}
+{% for line in tcp_lines + tcp6_lines %}
 {% set fields = line.split() %}
-{% if fields[3] == '0A' %}
+{% if fields | length >= 10 and fields[3] == '0A' and ':' in fields[1] %}
 {% set port = fields[1].split(':')[1] | int(base=16) %}
 {% set ports.all = ports.all + [port] %}
-{% if 'socket:[' ~ fields[9] ~ ']' in data[0].stdout_lines %}
+{% if fields[9] != '0' and ('socket:[' ~ fields[9] ~ ']' in fd_lines) %}
 {% set ports.owned = ports.owned + [port] %}
 {% endif %}
 {% endif %}

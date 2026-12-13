@@ -4,6 +4,9 @@
   no_log: true
   diff: false
   block:
+    - name: 初始化订阅检测诊断状态
+      ansible.builtin.set_fact:
+        _xui_diag: ''
     - name: 校验面板连接并查询状态
       ansible.builtin.import_role:
         name: xui_api
@@ -12,7 +15,7 @@
       ansible.builtin.import_tasks: settings.yml
     - name: 记录订阅设置和预期监听端口
       ansible.builtin.set_fact:
-        _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub] }}"
+        _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub, _xui_sub_configured] }}"
         _xui_expected: "{{ ([_xui_web] + ([_xui_sub] if _xui_enabled else [])) | sort }}"
     - name: 首次核对监听端口
       ansible.builtin.import_tasks: sample.yml
@@ -20,16 +23,41 @@
       ansible.builtin.import_tasks: sample.yml
     - name: 再次读取订阅设置
       ansible.builtin.import_tasks: settings.yml
+    - name: 诊断两次检测的一致性
+      ansible.builtin.set_fact:
+        _xui_diag: >-
+          {%- if _initial[0] != _xui_panel -%}
+          两次采样期间面板主进程（MainPID）发生变化（可能发生重启或切换），请稍后重试
+          {%- elif _initial != [_xui_panel, _xui_enabled, _xui_web, _xui_sub, _xui_sub_configured] -%}
+          两次采样期间订阅开关或端口设置发生漂移（并发修改配置），请暂停配置变更后重试
+          {%- else -%}
+          {{ '' }}
+          {%- endif -%}
     - name: 确认两次检测的面板进程和订阅设置一致
       ansible.builtin.assert:
-        fail_msg: "两次检测的面板进程或订阅设置不一致"
-        that: _initial == [_xui_panel, _xui_enabled, _xui_web, _xui_sub]
+        fail_msg: "{{ _xui_diag | default('两次检测的面板进程或订阅设置不一致', true) }}"
+        that: _xui_diag | default('', true) == ''
   rescue:
+    - name: 生成脱敏兜底诊断信息
+      ansible.builtin.set_fact:
+        _xui_fallback_diag: >-
+          {%- set msg = (ansible_failed_result.msg | default('')) | string -%}
+          {%- if ansible_failed_result.unreachable | default(false) -%}
+          节点连接中断或不可达，请核对 SSH 路由、代理与超时设置
+          {%- elif msg is search('(?i)sudo|become|escalation|privilege|permission denied|missing.*password') -%}
+          远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
+          {%- elif msg is search('(?i)no such file|not found|executable') -%}
+          节点缺少所需命令或路径不可访问，请核对标准安装路径 /usr/local/x-ui、/proc 及基础工具
+          {%- else -%}
+          该步骤执行异常，请检查 API、面板版本、节点提权（-b/-K）、订阅设置及端口监听状态
+          {%- endif -%}
+      no_log: true
+
     - name: 报告无法判断订阅状态的原因
       ansible.builtin.fail:
-        msg: 无法判断订阅状态，请检查 API、版本、权限、设置及监听冲突
+        msg: "无法判断订阅状态（{{ ansible_failed_task.name | default('未知步骤') }}）：{{ _xui_diag if (_xui_diag | default('', true) | length > 0) else _xui_fallback_diag }}"
       no_log: false
 
 - name: 显示订阅检测结果
   ansible.builtin.debug:
-    msg: "{{ '订阅已开启，面板正在监听订阅端口' if _xui_enabled else '订阅已关闭，订阅端口无监听' }}"
+    msg: "{{ '订阅已开启，面板正在监听订阅端口' if _xui_enabled else ('订阅已关闭，订阅端口无监听' if _xui_sub_configured else '订阅已关闭，订阅端口无监听（未配置独立订阅端口）') }}"

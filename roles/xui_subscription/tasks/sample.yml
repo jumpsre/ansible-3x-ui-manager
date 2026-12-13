@@ -6,9 +6,34 @@
   vars:
     owner: "{{ _xui_panel }}"
 
+- name: 诊断监听端口归属与订阅端口冲突
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set owned = _xui_ports.owned -%}
+      {%- set all_ports = _xui_ports.all -%}
+      {%- set expected_sub = 1 if _xui_enabled else 0 -%}
+      {%- set sub_all_count = all_ports | select('equalto', _xui_sub | int) | list | length if _xui_sub_configured else 0 -%}
+      {%- set sub_owned_count = owned | select('equalto', _xui_sub | int) | list | length if _xui_sub_configured else 0 -%}
+      {%- set web_owned_count = owned | select('equalto', _xui_web | int) | list | length -%}
+      {%- if _xui_sub_configured and sub_all_count > sub_owned_count -%}
+      订阅端口存在其他进程监听冲突（非本面板进程占用订阅端口），无法确认订阅状态
+      {%- elif _xui_enabled and sub_owned_count == 0 -%}
+      面板配置显示订阅已开启（subEnable=true），但面板进程未监听订阅端口（可能修改配置后尚未重启面板或订阅端口绑定失败）
+      {%- elif (not _xui_enabled) and _xui_sub_configured and sub_owned_count > 0 -%}
+      面板配置显示订阅已关闭（subEnable=false），但面板进程仍在监听订阅端口（可能关闭订阅后尚未重启面板）
+      {%- elif web_owned_count == 0 -%}
+      面板进程未监听配置中的面板端口（webPort/XUI_PORT），可能修改面板端口后尚未重启或进程与 API 不匹配
+      {%- elif _xui_sub_configured and sub_all_count != expected_sub -%}
+      订阅端口存在重复监听，无法确认订阅状态
+      {%- elif owned != _xui_expected -%}
+      面板进程监听端口集合与配置不符（存在额外监听端口或重复监听），无法确认订阅状态
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+
 - name: 核对监听端口归属并排查订阅端口冲突
+  no_log: true
   ansible.builtin.assert:
-    fail_msg: "监听端口与面板设置不符或订阅端口存在冲突"
-    that:
-      - _xui_ports.owned == _xui_expected
-      - _xui_ports.all | select("equalto", _xui_sub | int) | list | length == (1 if _xui_enabled else 0)
+    fail_msg: "{{ _xui_diag | default('监听端口与面板设置不符或订阅端口存在冲突', true) }}"
+    that: _xui_diag | default('', true) == ''

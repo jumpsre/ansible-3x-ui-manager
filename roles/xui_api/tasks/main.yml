@@ -1,16 +1,43 @@
 ---
 # 仅接受可信面板的 origin。基础路径与令牌都可能是秘密。
+- name: 诊断面板 API 连接参数
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_diag: >-
+      {%- set missing = [] -%}
+      {%- if xui_api_origin is not defined -%}{% set _ = missing.append('xui_api_origin') %}{%- endif -%}
+      {%- if xui_api_token is not defined -%}{% set _ = missing.append('xui_api_token') %}{%- endif -%}
+      {%- if missing | length > 0 -%}
+      缺少面板 API 连接变量（{{ missing | join('、') }}），请确认未设置 ANSIBLE_VARS_ENABLED=''，且已通过 --vault-password-file 或 --ask-vault-pass 加载 inventory/host_vars/<主机>.yml
+      {%- else -%}
+      {%- set vaulted = [] -%}
+      {%- if xui_api_origin is string and xui_api_origin.startswith('$ANSIBLE_VAULT;') -%}{% set _ = vaulted.append('xui_api_origin') %}{%- endif -%}
+      {%- if xui_api_base_path is defined and xui_api_base_path is string and xui_api_base_path.startswith('$ANSIBLE_VAULT;') -%}{% set _ = vaulted.append('xui_api_base_path') %}{%- endif -%}
+      {%- if xui_api_token is string and xui_api_token.startswith('$ANSIBLE_VAULT;') -%}{% set _ = vaulted.append('xui_api_token') %}{%- endif -%}
+      {%- if vaulted | length > 0 -%}
+      面板 API 变量仍为未解密的 Vault 密文（{{ vaulted | join('、') }}），请提供正确的 --vault-password-file 或 --ask-vault-pass
+      {%- elif not (xui_api_origin is string and xui_api_origin is match(_xui_origin_re)) -%}
+      xui_api_origin 格式无效，仅允许 https://主机名[:端口] 或 http://127.0.0.1[:端口]（不含路径、尾部斜杠或用户信息）
+      {%- elif not (xui_api_base_path is defined and xui_api_base_path is string and xui_api_base_path is match(_xui_base_path_re)) -%}
+      xui_api_base_path 格式无效，必须以 / 开头且不含点段或非法字符
+      {%- elif not (xui_api_token is string and xui_api_token is match(_xui_token_re)) -%}
+      xui_api_token 格式无效，请核对令牌非空、合法字符及是否误带 Bearer 前缀
+      {%- elif not (xui_api_timeout is defined and xui_api_timeout is integer and 0 < xui_api_timeout <= 120) -%}
+      xui_api_timeout 无效，必须是 1 至 120 的整数秒
+      {%- elif xui_api_ca_path is defined and not (xui_api_ca_path is string and xui_api_ca_path | length > 0 and xui_api_ca_path is match(_xui_ca_path_re)) -%}
+      xui_api_ca_path 无效，必须是节点上的非空绝对路径
+      {%- elif not (xui_service is defined and xui_service is string and xui_service is match(_xui_service_re)) -%}
+      xui_service 格式无效，应为有效的 systemd 服务名，如 x-ui 或 x-ui.service
+      {%- else -%}
+      {{ '' }}
+      {%- endif -%}
+      {%- endif -%}
+
 - name: 校验面板 API 连接参数
   no_log: true
   ansible.builtin.assert:
-    fail_msg: "面板 API 连接参数无效"
-    that:
-      - xui_api_origin is string
-      - xui_api_origin is match('^(https://[a-zA-Z0-9][a-zA-Z0-9.-]*|http://127[.]0[.]0[.]1)(:[1-9][0-9]{0,4})?\Z')
-      - xui_api_base_path is string and xui_api_base_path is match('^/([A-Za-z0-9_~-]+/)*[A-Za-z0-9_~-]*\Z')
-      - xui_api_token is string and xui_api_token is match('^[A-Za-z0-9._~+/-]+=*\Z')
-      - xui_api_timeout is integer and 0 < xui_api_timeout <= 120
-      - xui_service is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')
+    fail_msg: "{{ _xui_diag | default('面板 API 连接参数无效', true) }}"
+    that: _xui_diag | default('', true) == ''
 
 - name: 查询面板状态
   ansible.builtin.import_tasks: status.yml

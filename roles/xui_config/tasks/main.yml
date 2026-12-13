@@ -11,6 +11,9 @@
   no_log: true
   diff: false
   block:
+    - name: 初始化配置诊断状态
+      ansible.builtin.set_fact:
+        _xui_diag: ''
     - name: 校验面板连接并查询状态
       ansible.builtin.import_role:
         name: xui_api
@@ -28,9 +31,21 @@
       ansible.builtin.include_tasks: save.yml
       when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
   rescue:
+    - name: 生成脱敏配置兜底诊断
+      ansible.builtin.set_fact:
+        _xui_fallback_diag: >-
+          {%- set msg = (ansible_failed_result.msg | default('')) | string -%}
+          {%- if ansible_failed_result.unreachable | default(false) -%}
+          节点连接中断或不可达，请核对 SSH 路由、代理与超时设置
+          {%- elif msg is search('(?i)sudo|become|escalation|privilege|permission denied|missing.*password') -%}
+          远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
+          {%- else -%}
+          请检查 API、版本、权限和配置
+          {%- endif -%}
+      no_log: true
     - name: 报告配置处理失败
       ansible.builtin.fail:
-        msg: "读取、校验或备份失败（{{ ansible_failed_task.name }}），请检查 API、版本、权限和配置"
+        msg: "读取、校验或备份失败（{{ ansible_failed_task.name | default('未知步骤') }}）：{{ _xui_diag if (_xui_diag | default('', true) | length > 0) else _xui_fallback_diag }}"
       no_log: false
 
 - name: 显示检查结果或变更计划

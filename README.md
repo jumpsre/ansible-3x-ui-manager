@@ -263,7 +263,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 
 **如何看输出**。剧本和任务名称、操作预演、校验提示和检测结果使用中文。服务状态在中文说明后保留 systemd 原始字段，例如 `x-ui.service 未激活 （LoadState=loaded ActiveState=inactive SubState=dead）`。面板返回的核心状态 `running`、`stop`、`error` 分别显示为“运行中”“已停止”“异常”。Ansible 原生的 `PLAY`、`TASK`、`ok`、`changed`、`skipping`、`PLAY RECAP`、模块报错和敏感信息隐藏提示等仍可能显示英文。角色名、命令和传参不变。
 
-**订阅三态**。subEnable 为真且面板仅监听 Web 和订阅端口，订阅端口无额外监听时报告“订阅已开启，面板正在监听订阅端口”。为假且只监听 Web、订阅端口无人监听时报告“订阅已关闭，订阅端口无监听”。考虑 XUI_PORT 覆盖。设置缺失、端口重叠、进程变化、权限不足、证据冲突等均报告“无法判断订阅状态”并返回失败。不访问订阅链接，不验证证书、反代或公网可达性。
+**订阅三态**。subEnable 为真且面板仅监听 Web 和订阅端口，订阅端口无额外监听时报告“订阅已开启，面板正在监听订阅端口”。为假且只监听 Web、订阅端口无人监听时报告“订阅已关闭，订阅端口无监听”（当 subPort 未设置或为 0 时提示未配置独立订阅端口）。考虑 XUI_PORT 覆盖（空值忽略），并兼容已禁用 IPv6（无 `/proc/<pid>/net/tcp6`）的节点。设置缺失、端口重叠、进程变化、权限不足、证据冲突等均输出失败步骤名及脱敏中文诊断（不含 URL、令牌、密码和正文）并返回失败。不访问订阅链接，不验证证书、反代或公网可达性。
 
 ## 严格直连 IPv4
 
@@ -286,15 +286,17 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/example.
 python tests/smoke.py
 python tests/policy.py
 python tests/config_smoke.py
+python tests/subscription_smoke.py
 python tests/import_smoke.py
 python tests/import_host_key.py
 ```
 
-`manage.yml` 与 `config.yml` 运行路径仅使用 Ansible 内置模块、YAML 与 Jinja；`import.yml` 额外在控制端使用本地 action plugin（`xui_import_group_user`、`xui_import_publish`）及 OpenSSH/登录诊断辅助脚本（`host_key.py`、`login_ssh.py`），并在 `--tags import_format --check` 时通过标准输入在目标节点运行只读 Python 3 校验。全部 5 套 Python 测试均在隔离临时目录中执行，不需要真实节点、真实令牌或公网连接：
+`manage.yml` 与 `config.yml` 运行路径仅使用 Ansible 内置模块、YAML 与 Jinja；`import.yml` 额外在控制端使用本地 action plugin（`xui_import_group_user`、`xui_import_publish`）及 OpenSSH/登录诊断辅助脚本（`host_key.py`、`login_ssh.py`），并在 `--tags import_format --check` 时通过标准输入在目标节点运行只读 Python 3 校验。全部 6 套 Python 测试均在隔离临时目录中执行，不需要真实节点、真实令牌或公网连接：
 
 - `tests/smoke.py`：使用本地连接与模拟 `systemctl`，验证 `manage.yml` 的参数预检、只读状态查询、启停预演与幂等、分批滚动重启、故障或超时停批及角色独立复用。
 - `tests/policy.py`：使用合成配置，验证 `xui_config` 出口策略转换、`ForceIPv4` / `targetStrategy` / `::/0` 拦截以及对不支持协议与字段的拒绝。
 - `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅三态、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
+- `tests/subscription_smoke.py`：使用本地 HTTP 与自签 HTTPS 模拟面板、伪 `/proc` 进程与权限替身及模拟 `systemctl`，验证 `xui_subscription` / `xui_api` 对缺失或未解密变量、TLS 证书与 `xui_api_ca_path`、HTTP 401/403/404/302/HTML、版本校验、`/proc` 提权提示、`subEnable=false` 与未配置 `subPort`、空 `XUI_PORT=`、无 IPv6 `tcp6`、端口冲突及采样漂移的修复与分阶段脱敏诊断。
 - `tests/import_smoke.py`：使用隔离 `HOME`、临时清单与合成数据，验证 `import.yml` 的控制端密码文件校验、字段语法与路径规范化、原子创建、已有 `host_vars` 语义比对与严禁自动覆盖、脱敏报错分类以及 `import_ssh.yml` 连接参数隔离。
 - `tests/import_host_key.py`：使用临时主机密钥、通过标准输入输出通信的 `sshd`（不监听网络端口）与登录替身，验证真实 OpenSSH 握手与指纹登记、`ProxyJump` 跳板严格配置检查、SSH 登录分类诊断及已有空占位文件的保护。
 

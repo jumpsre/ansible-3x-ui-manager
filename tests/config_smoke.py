@@ -198,13 +198,20 @@ print(20 if sys.argv[1] == "show" else "active")
     assert "TASK [xui_subscription : 显示订阅检测结果]" in output
     assert "订阅已开启，面板正在监听订阅端口" in output
     settings["subEnable"] = False
-    assert "无法判断订阅状态，请检查" in run("subscription", ok=False)
+    sub_fail = run("subscription", ok=False)
+    assert "无法判断订阅状态" in sub_fail
+    assert "面板配置显示订阅已关闭（subEnable=false），但面板进程仍在监听订阅端口" in sub_fail
     ports((2053, 12))
     assert "订阅已关闭，订阅端口无监听" in run("subscription")
     assert set(events) == {"server/status", "setting/all"}
-    for mode in ("deny", "redirect", "rejected"):
+    for mode, expected_diag in (
+        ("deny", "返回 HTTP 401（认证失败）"),
+        ("redirect", "返回重定向（HTTP 302"),
+        ("rejected", "业务状态 success 不为 true"),
+    ):
         events.clear()
-        run("status", ok=False)
+        status_fail = run("status", ok=False)
+        assert expected_diag in status_fail
         assert events == ["server/status"]
     mode = ""
     run("ipv4")
