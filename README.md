@@ -34,7 +34,7 @@ ansible-playbook -i inventory/local.yml manage.yml --limit canary --list-hosts
 - 把示例文档地址和 `deploy` 换成实际地址和登录用户。父组 `xui` 下的 `canary` 与 `stable` 分别用于试运行和其余节点。删除不需要的主机，避免多个别名指向同一台机器。
 - 逐台核对服务名，特别是示例中 `ui03` 的自定义值。默认 `x-ui`，可以在组或主机设置 `xui_service`，也可以用 `-e xui_service=x-ui.service` 覆盖所有选中节点。支持字母、数字、下划线开头，后续还可用连字符和 @，可带 `.service` 后缀。
 - 通过可信渠道核对每台机器的 SSH 主机密钥指纹，首次 SSH 登录确认后写入 known_hosts。保留仓库的主机密钥检查，避免环境变量或 SSH 配置将其关闭。
-- 优先用 ssh-agent，或加 `--private-key ~/.ssh/id_ed25519`。默认不提权。变更示例使用 `-b -K` 通过 sudo 提权并交互输入密码，免密 sudo 删去 `-K`，已有足够权限可去掉两项。需要 SSH 密码时使用 `-k`。若各机密码不同，可用 Ansible Vault 加密对应变量并加 `--ask-vault-pass`。
+- 优先用 ssh-agent，或加 `--private-key ~/.ssh/id_ed25519`。默认不提权。变更示例使用 `-b -K` 通过 sudo 提权并交互输入密码，免密 sudo 删去 `-K`，已有足够权限可去掉两项。需要 SSH 密码时使用 `-k`。若各机密码不同，可用 Ansible Vault 加密对应变量并加 `--ask-vault-pass`（详见下文“为个别节点单独设置 SSH（含 root）密码”）。
 - 仅使用可信的清单和额外变量。不要把密码、私钥、Vault 密码或面板令牌写入命令行、仓库或日志。本地清单默认被 Git 忽略，提交前仍需核对文件。manage.yml 无需面板登录凭据。
 
 ## 查询与变更
@@ -85,7 +85,7 @@ mkdir -p "$HOME/.config/ansible"
 ### 入口与常用参数选择
 
 - **仅导入时设置 `ANSIBLE_VARS_ENABLED=''`**：防止 Ansible 在角色预检前自动加载已有 `host_vars`、`group_vars` 或跟随其中的符号链接。导入完成后的离线核对以及 `manage.yml`、`config.yml` **不要**设置该变量。
-- **单清单入口（不带 `-i import_ssh.yml`）**：适用于所有 SSH 参数（地址、端口、用户、代理、私钥等）直接写在 `inventory/local.yml` 或本地 OpenSSH 配置中、且不依赖 `inventory/group_vars/all/` 的场景（例如仅用密钥认证）。此时无需传 `--vault-password-file` 或 `--ask-vault-pass`。
+- **单清单入口（不带 `-i import_ssh.yml`）**：适用于所有 SSH 参数（地址、端口、用户、代理、私钥等）直接写在 `inventory/local.yml` 或本地 OpenSSH 配置中、且不依赖 `inventory/group_vars/all/` 的场景（例如仅用密钥认证）。此时无需传 `--vault-password-file` 或 `--ask-vault-pass`。对 SSH 密码与全局 `vault_ssh_password` 不同的个别节点，导入时同样应不带 `-i import_ssh.yml`，改用单清单并配合 `-u <用户名> -k` 或 SSH 密钥认证（详见下文“为个别节点单独设置 SSH（含 root）密码”）。
 - **复用全局 SSH 连接设置（带 `-i import_ssh.yml`）**：如果端口、代理、可选全局用户名或 SSH 登录密码由 `inventory/group_vars/all/main.yml` 和整文件加密的 `inventory/group_vars/all/vault.yml` 提供，禁用变量插件后单独使用 `inventory/local.yml` 会丢失这些设置，追加 `-i import_ssh.yml` 可在预检通过后按白名单安全提取。
 - **`--vault-password-file` 与 `--ask-vault-pass` 的区别（仅配合 `-i import_ssh.yml` 使用）**：
   - 这两个命令行参数在 `import.yml` 中**仅用于解密 `inventory/group_vars/all/vault.yml`（SSH 组变量 Vault）**，不会用于加密新生成的 `host_vars` 或解密已有 `host_vars`（后者始终使用上文的控制端密码文件 `XUI_VAULT_PASSWORD_FILE` 或默认 `~/.config/ansible/vault_pass`）。
@@ -127,11 +127,13 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 - 个别节点失败不影响其它节点成功写入，也不会回滚已成功的节点；控制端本地写入串行执行（`throttle: 1`），避免并发冲突。
 - 修复异常节点后，可用 `--limit <主机>` 单独重跑，或直接全量重跑（已一致节点自动跳过变更）。
 
-4. **导入后离线核对**：去掉 `ANSIBLE_VARS_ENABLED=''`，恢复正常变量插件，离线验证清单与全部加密 `host_vars` 可正常加载：
+4. **导入后离线核对**：去掉 `ANSIBLE_VARS_ENABLED=''`，恢复正常变量插件，离线核对清单分组与主机拓扑，并验证全部加密的 `group_vars` 与 `host_vars` 均可正常解密和解析（`--graph` 仅核对拓扑，在 ansible-core 2.19 中不会强制解密 `host_vars`；追加 `--list >/dev/null` 返回退出码 `0` 即可确认全部密文可解且不向终端输出明文，切勿添加 `--vars`）：
 
 ```sh
 ansible-inventory -i inventory/local.yml \
   --vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}" --graph
+ansible-inventory -i inventory/local.yml \
+  --vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}" --list >/dev/null
 ```
 
 （若 `group_vars` 与 `host_vars` 使用不同密码，可使用多个 `--vault-id` 核对，或先用 `ansible-vault rekey` 统一密码。）
@@ -204,7 +206,7 @@ ANSIBLE_VARS_ENABLED='' ansible-playbook -i import_ssh.yml -i inventory/local.ym
 - 主机别名须以字母、数字或下划线开头，可再含点和连字符，最多 250 字符，避免连续点、尾点、变量文件扩展名和仅大小写不同的别名。控制端 `inventory` 目录须归当前用户所有且组和其他人不可写，`host_vars` 目录权限 0700，已有 `.yml` 文件权限 0600，使用支持硬链接的本地文件系统。受信任的工作目录和密码路径在运行期间不得被其它程序替换。
 - 新文件通过控制端 `throttle: 1` 串行写入：先在同一目录创建 0600 密文临时文件，再用硬链接原子创建目标文件，写入后会解密复核。同名目录、无扩展名文件、`.yaml`、`.json` 或链接均报错并保留。单个节点失败不会影响或回滚其它节点。
 - **已有变量文件（严禁自动覆盖）**：发布阶段限制读取不超过 1 MiB 的普通文件，始终使用控制端密码文件（`XUI_VAULT_PASSWORD_FILE` 或默认 `~/.config/ansible/vault_pass`；`--ask-vault-pass` 仅用于解密 SSH 组变量 Vault，不会用于 `host_vars`）解密并按语义核对 `xui_api_origin`、`xui_api_base_path` 和 `xui_api_token`，绝不自动修改或覆盖已有文件。
-  - 三项取值均与安装结果一致（忽略排版、注释、键顺序、换行符及已有文件中的其它变量）：不修改原文件，显示 `changed=0`（存在其它变量时在提示中说明保留）。
+  - 三项取值均与安装结果一致（忽略排版、注释、键顺序、换行符及已有文件中的其它变量，例如按主机单独设置的 `ansible_password`、`ansible_user`、`xui_api_ca_path`、`xui_api_timeout` 等）：不修改原文件，显示 `changed=0`（存在其它变量时在提示中说明保留）。
   - 其余情况一律报错并保留原文件，按脱敏类别说明具体原因（不显示任何敏感值）：非 Vault 密文、控制端密码文件无法解密、解密后不是有效 YAML 或非变量映射、不含变量的空占位 Vault 文件、API 变量使用内联密文、缺少导入所需变量（仅列缺失键名）、或取值与安装结果存在差异（仅列差异键名）。
   - 处理方式：密码不一致时可执行 `ansible-vault rekey --new-vault-password-file <控制端密码文件> <文件>` 改用同一密码；内容需调整时使用 `ansible-vault edit <文件>` 维护；确认旧文件（如空占位文件）无需保留时，先将其安全移出 `inventory/host_vars` 目录再重新导入。
 - 后续加载该清单的剧本（包括 `manage.yml` 与 `config.yml`）需要加 `--vault-password-file "${XUI_VAULT_PASSWORD_FILE-$HOME/.config/ansible/vault_pass}"` 或交互提供相同密码。勿输出清单变量或开启调试及持久化日志。
@@ -232,11 +234,46 @@ xui_api_token: "替换为已有令牌本身"
 # xui_api_timeout: 15
 ```
 
-- origin 不含路径或尾斜杠。HTTPS 使用节点信任链和主机名校验，可指定节点上的 CA 文件。仅允许 127.0.0.1 使用明文 HTTP。基础路径默认 `/`，可带多级路径，不包含 `panel/api`。令牌不带 Bearer 前缀。超时单位为秒。
-- `xui_api` 始终开启 TLS 证书与主机名/IP 校验（`validate_certs: true`），不支持全局跳过；校验失败时按脱敏类别提示具体原因（证书已过期、证书尚未生效、主机名或 IP 不匹配、自签证书/私有 CA 未信任、签发链不完整、`xui_api_ca_path` 不可读或 PEM 无效）。公信 CA 证书（如 Let's Encrypt 短期 IP 证书或域名证书）过期时，需在对应节点续期证书、重载面板并确认自动续期任务未被其它脚本覆盖；自签或私有 CA 场景可在对应 `inventory/host_vars/<主机>.yml` 中配置 `xui_api_ca_path` 指向节点上的 PEM 证书路径。
+- origin 不含路径或尾斜杠。HTTPS 使用节点信任链和主机名校验，可指定节点上的 CA 文件。仅允许 127.0.0.1 使用明文 HTTP。基础路径默认 `/`，可带多级路径，不包含 `panel/api`。令牌不带 Bearer 前缀。超时单位为秒（1 至 120 的整数，默认 15）。
+- `xui_api` 始终开启 TLS 证书与主机名/IP 校验（`validate_certs: true`），不支持全局跳过；校验失败时按脱敏类别提示具体原因与处理方向：
+  - **证书已过期**：公信 CA 证书（如 Let's Encrypt 短期 IP 证书或域名证书）过期时，需在对应节点续期面板 TLS 证书并重载面板服务，同时检查自动续期任务（如 `acme.sh`）与证书有效期，确认未被其它脚本覆盖。
+  - **证书尚未生效**：核对节点系统时钟与证书有效期。
+  - **主机名或 IP 不匹配**：核对证书 SAN 与 `xui_api_origin`。
+  - **自签证书或私有 CA 未信任**：替换为受信任 CA 签发的证书、将私有 CA 加入节点系统信任库，或在对应主机的 `inventory/host_vars/<主机>.yml` 中配置 `xui_api_ca_path` 指向节点上的 PEM 证书路径。
+  - **签发链不完整**：核对面板完整证书链、节点系统 `ca-certificates` 或按主机配置 `xui_api_ca_path`。
+  - **`xui_api_ca_path` 不可读或 PEM 无效**：核对节点上该路径为非空绝对路径、文件存在、当前执行用户可读且内容为有效 PEM 证书。
 - 禁止代理、重定向和 netrc。HTTP 200 且 JSON 中 `success` 为布尔真才继续。敏感任务使用 `no_log` 并禁用 diff。不要开启调试器、持久化变量、打印 hostvars、记录 HTTP 头和正文或提交任何真实连接信息。检查面板和反向代理的访问日志策略。Vault 只保护静态文件，控制端和目标机均须可信。
 - 已核对 [v3.4.2 认证](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/controller/api.go) 和 [v3.12.0 权限](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/internal/web/controller/api.go)。前者使用启用的 API 令牌，后者 status 可用 monitor，setting 和 xray 接口需 admin。不要把 node-admin 当作 admin。地址或权限错误时可能返回 401、403、404 或登录页面。未适配其它版本、开发版和二次打包版本。
 - 标准安装目录为 `/usr/local/x-ui`，除 status 与 subscription 外要求 active 面板、可读 Linux /proc、systemctl、find、readlink、cat 等常用命令。status 与 subscription 仅调用面板 API，无需提权（不加 -b/-K）且不访问 /proc。运行文件相关操作要求唯一的标准 Xray 子进程和 `-c bin/config.json`。导出和备份需要 dd 支持 conv=fsync、sync 和私有目录写权限。剧本不直接访问数据库。
+
+### 为个别节点单独设置 SSH（含 root）密码
+
+- **日常剧本（`manage.yml`、`config.yml`）**：
+  - **主机级密文覆盖**：在 `inventory/host_vars/<节点名>.yml` 中使用 `ansible-vault edit`（尚未创建文件时用 `ansible-vault create`）单独设置 `ansible_password`，可按需一并显式设置 `ansible_user`（如 `root`）与 `ansible_port`。`host_vars` 优先级高于 `inventory/group_vars/all/`，会覆盖全局连接凭据（以 `root` 登录时无需再传 `-b -K`）：
+    ```yaml
+    # 在 ansible-vault edit inventory/host_vars/ui01.yml 中按需追加（保留原有 API 变量）：
+    ansible_user: root
+    ansible_port: 2222
+    ansible_password: "替换为该节点独立的 SSH 密码"
+    ```
+  - **复用集中 Vault 备用键**：也可在整文件加密的 `inventory/group_vars/all/vault.yml` 中增加备用密码键（如 `vault_ssh_password_alt`），并在对应 `inventory/host_vars/<节点名>.yml` 中引用 `ansible_password: "{{ vault_ssh_password_alt }}"`（`import.yml` 读取 `vault.yml` 时仅提取 `vault_ssh_password`，忽略新增键）。
+  - **操作顺序提醒**：未通过 `import.yml` 导入过的新节点，建议先完成 `import.yml` 生成含三项 API 变量的加密文件，再用 `ansible-vault edit` 追加 `ansible_password` 等连接变量。若提前新建了缺少三项 API 变量的 `host_vars` 文件，后续运行 `import.yml` 会按“严禁自动覆盖”原则报错并保留原文件；已含三项 API 变量及额外连接变量的文件，重跑 `import.yml` 且 API 值不变时会保持 `changed=0` 并保留额外变量。
+- **导入剧本（`import.yml`）**：
+  - 由于 `import.yml` 启用 `ANSIBLE_VARS_ENABLED=''`（不读取 `host_vars` 与 `group_vars`），且 `-i import_ssh.yml` 会绑定全局 `vault_ssh_password`（清单组变量优先级高于 `-k`），对 SSH 密码与全局不同的个别节点，导入（含 `--tags ssh_login` / `--tags import_format --check`）时应**不带 `-i import_ssh.yml`**，改用单清单并传 `-u <用户名> -k`（交互输入该节点 SSH 密码）或改用 SSH 密钥（`ssh-agent` / `--private-key`）。
+  - **使用单清单入口的注意点**：
+    1. 去掉 `-i import_ssh.yml` 后不会读取 `inventory/group_vars/all/main.yml`，须提前在 `inventory/local.yml` 该主机下或本机 `~/.ssh/config` 中配好非默认端口与代理（切勿写入明文密码）。
+    2. 若 `inventory/local.yml` 在组或主机层显式设置了 `ansible_user`（例如示例中的 `ansible_user: deploy`），清单变量优先级高于 `-u`，此时请在 `inventory/local.yml` 该主机下设置 `ansible_user`，或改用 `-e ansible_user=<用户名>` 配合 `-k`；以 `root` 登录可直接读取安装结果时无需 `-b -K`。
+  - **单机预演与导入示例**（无需 `--vault-password-file` / `--ask-vault-pass`，输出密文仍使用控制端密码文件 `XUI_VAULT_PASSWORD_FILE` 或 `~/.config/ansible/vault_pass`，且依然强制严格 SSH 主机密钥校验）：
+    ```sh
+    # 缺少主机密钥时，先不带 -i import_ssh.yml 和 -k 登记指纹：
+    # ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml --limit ui01 --tags ssh_host_key -e 'xui_import_host_key=SHA256:替换为独立核验的指纹'
+    # 若 local.yml 未在组/主机层固定 ansible_user，可直接用 -u root -k；
+    # 若 local.yml 已定义 ansible_user，请改用 -e ansible_user=root -k 或在 local.yml 该主机下覆盖 ansible_user
+    ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml \
+      --limit ui01 -u root -k --check
+    ANSIBLE_VARS_ENABLED='' ansible-playbook -i inventory/local.yml import.yml \
+      --limit ui01 -u root -k
+    ```
 
 ## 配置与订阅
 
@@ -264,11 +301,11 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 
 **如何看输出**。剧本和任务名称、操作预演、校验提示和检测结果使用中文。服务状态在中文说明后保留 systemd 原始字段，例如 `x-ui.service 未激活 （LoadState=loaded ActiveState=inactive SubState=dead）`。面板返回的核心状态 `running`、`stop`、`error` 分别显示为“运行中”“已停止”“异常”。Ansible 原生的 `PLAY`、`TASK`、`ok`、`changed`、`skipping`、`PLAY RECAP`、模块报错和敏感信息隐藏提示等仍可能显示英文。角色名、命令和传参不变。
 
-**订阅开关检测**。仅依据面板 `POST setting/all` 返回的布尔字段 `subEnable`（对应面板“订阅设置 → 常规 → 启用订阅服务”）判断：
+**订阅开关检测**。经 `xui_api` 只读校验 `GET server/status` 后，仅依据面板 `POST setting/all` 返回的布尔字段 `subEnable`（对应面板“订阅设置 → 常规 → 启用订阅服务”）判断，无需 `-b -K` 提权、不读取 `/proc`，也不要求运行中的 Xray 核心；`--check` 与正式执行行为一致：
 - `subEnable` 为假时：以正常绿色 `ok:` 输出“订阅服务已关闭”；同批节点全部关闭时剧本返回退出码 `0`。
-- `subEnable` 为真时：以 Ansible 原生红色 `FAILED!` 告警输出“订阅服务已开启”，并使剧本返回非 0 退出码，但不阻断同批其它节点的检测与输出。
-- 若返回了 1 至 65535 的整数 `subPort`，仅在“订阅服务已开启”或“订阅服务已关闭”后附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，也不读取 `/proc` 或要求 `-b/-K` 提权。
-- 与上述明确开关结果不同，当 `subEnable` 缺失或非布尔值，或发生连接、认证、TLS 证书、版本校验等异常时，会进入异常兜底，输出“无法判断订阅状态（<阶段>）：<脱敏中文诊断>”（不含 URL、令牌、密码和正文）并标记该节点失败，同样不阻断同批其它节点。不访问订阅链接，不验证订阅端口监听、反代或公网可达性。
+- `subEnable` 为真时：以 Ansible 原生红色 `FAILED!` 告警输出“订阅服务已开启”，并使剧本返回非 0 退出码；由于 `config.yml` 设置 `any_errors_fatal: false`，不会阻断同批其它节点的检测与输出。
+- 若返回了 1 至 65535 的非布尔整数 `subPort`，仅在“订阅服务已开启”或“订阅服务已关闭”后附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，不访问订阅链接，也不验证订阅端口监听、反代或公网可达性。
+- 明确区分异常兜底：已确认开启（`subEnable: true`）会直接输出“订阅服务已开启”并触发原生 `FAILED!`，不会落入异常兜底；仅当 `obj` 非对象、`subEnable` 缺失或非布尔值，或发生连接、认证、HTTP 状态、TLS 证书分类校验、面板版本、模板或误加提权等异常时，才进入异常兜底，输出“无法判断订阅状态（<阶段>）：<脱敏中文诊断>”（不含 URL、令牌、密码和正文）并标记该节点失败，同样不阻断同批其它节点。
 
 ## 严格直连 IPv4
 
