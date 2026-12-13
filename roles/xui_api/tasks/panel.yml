@@ -1,4 +1,10 @@
 ---
+- name: 标记面板主进程查询阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 核对面板主进程（MainPID）
+    _xui_diag: ''
+
 - name: 安全获取面板主进程编号
   no_log: true
   block:
@@ -16,7 +22,7 @@
       ansible.builtin.set_fact:
         _xui_diag: >-
           {%- set err = ((_xui_pid.msg | default('')) ~ ' ' ~ (_xui_pid.stderr | default('')) ~ ' ' ~ (ansible_failed_result.msg | default(''))) | string -%}
-          {%- if err is search('(?i)sudo|become|escalation|privilege|permission denied|access denied|interactive authentication|polkit') -%}
+          {%- if err is search('(?i)sudo|become|escalation|privilege|permission denied|access denied|interactive authentication|polkit|missing.*password|incorrect.*password') -%}
             节点权限不足，无法通过 systemctl 查询 {{ _xui_unit }} 主进程（MainPID），请核对权限或使用 -b（需密码时 -b -K）
           {%- elif _xui_pid is not defined or _xui_pid.rc is not defined -%}
             无法执行 systemctl 查询 {{ _xui_unit }} 主进程，请核对 systemd、sudo 授权及远端环境
@@ -34,6 +40,12 @@
   no_log: true
   ansible.builtin.set_fact:
     _xui_panel: "{{ _xui_proc }}/{{ _xui_pid.stdout | trim }}"
+
+- name: 标记面板路径与本地版本核对阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 核对面板运行状态、路径与本地版本
+    _xui_diag: ''
 
 - name: 查询本机面板服务激活状态
   ansible.builtin.command:
@@ -98,7 +110,7 @@
   no_log: true
   ansible.builtin.set_fact:
     _xui_diag: >-
-      {%- set proc_err = ((_xui_exe.msg | default('')) ~ ' ' ~ (_xui_exe.stderr | default('')) ~ ' ' ~ (_xui_cwd.msg | default('')) ~ ' ' ~ (_xui_cwd.stderr | default(''))) | string -%}
+      {%- set proc_err = ((_xui_exe.msg | default('')) ~ ' ' ~ (_xui_exe.stderr | default('')) ~ ' ' ~ (_xui_cwd.msg | default('')) ~ ' ' ~ (_xui_cwd.stderr | default('')) ~ ' ' ~ (_xui_exe_stat.msg | default('', true))) | string -%}
       {%- set bin_err = ((_xui_binver.msg | default('')) ~ ' ' ~ (_xui_binver.stderr | default(''))) | string -%}
       {%- set exe_out = _xui_exe.stdout | default('') | string -%}
       {%- set cwd_out = _xui_cwd.stdout | default('') | string -%}
@@ -106,7 +118,7 @@
       {%- if (_xui_active.rc | default(-1)) != 0 or (_xui_active.stdout | default('') | trim) != 'active' -%}
       本机 systemd 服务 {{ _xui_unit }} 未处于 active 状态，无法确认当前运行面板
       {%- elif (_xui_exe.rc | default(-1)) != 0 or (_xui_cwd.rc | default(-1)) != 0 -%}
-        {%- if proc_err is search('(?i)permission denied|operation not permitted|eacces|sudo|become') or ((_xui_exe_stat.stat.exists | default(false)) and (_xui_euid.stdout | default('1') | trim) != '0') -%}
+        {%- if proc_err is search('(?i)permission denied|operation not permitted|eacces|sudo|become|missing.*password|incorrect.*password') or ((_xui_exe_stat.stat.exists | default(false)) and (_xui_euid.stdout | default('1') | trim) != '0') -%}
         节点权限不足，无法读取面板进程目录 /proc/<MainPID>/exe 或 cwd（非 root 用户通常需要提权），请使用 -b（需密码时 -b -K）重试
         {%- else -%}
         无法读取面板进程目录 /proc/<MainPID>/exe 或 cwd，面板进程可能已重启、退出，或非标准 Linux /proc 环境
@@ -121,7 +133,7 @@
         {%- else -%}
         无法执行 {{ _xui_home }}/x-ui -v 校验本机面板版本，请核对安装目录与可执行文件权限
         {%- endif -%}
-      {%- elif bin_out != _panel_version -%}
+      {%- elif bin_out != (_panel_version | default('', true)) -%}
       {%- set safe_bv = bin_out if (bin_out is match(_xui_safe_version_re)) else '<非常规格式>' -%}
       本机面板程序版本（x-ui -v={{ safe_bv }}）与 API 返回版本（panelVersion={{ _panel_version }}）不一致，请确认 API 指向本机面板且升级后已重启服务
       {%- else -%}

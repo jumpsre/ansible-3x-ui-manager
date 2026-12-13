@@ -3,9 +3,10 @@
   hosts: xui
   gather_facts: false
   strategy: linear
-  # 变更一次只处理一台，失败即停；只读检测让其他节点仍能报告。
+  # Ansible 2.19 不对 any_errors_fatal 做模板求值（非空字符串恒为真，会中断同批其它节点并丢失 ansible_failed_task）；
+  # 只读检测同批并行且互不中断，变更/导出使用 serial: 1，单机批次失败或不可达时 PlaybookExecutor 自动停止后续批次。
   serial: "{{ '100%' if xui_operation in ['subscription', 'inspect', 'status'] else 1 }}"
-  any_errors_fatal: "{{ xui_operation not in ['subscription', 'inspect', 'status'] }}"
+  any_errors_fatal: false
   vars:
     xui_operation: inspect
   roles:

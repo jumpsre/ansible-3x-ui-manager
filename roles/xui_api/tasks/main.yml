@@ -1,5 +1,11 @@
 ---
 # 仅接受可信面板的 origin。基础路径与令牌都可能是秘密。
+- name: 标记面板 API 参数校验阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 校验面板 API 连接参数
+    _xui_diag: ''
+
 - name: 诊断面板 API 连接参数
   no_log: true
   ansible.builtin.set_fact:
@@ -22,7 +28,7 @@
       xui_api_base_path 格式无效，必须以 / 开头且不含点段或非法字符
       {%- elif not (xui_api_token is string and xui_api_token is match(_xui_token_re)) -%}
       xui_api_token 格式无效，请核对令牌非空、合法字符及是否误带 Bearer 前缀
-      {%- elif not (xui_api_timeout is defined and xui_api_timeout is integer and 0 < xui_api_timeout <= 120) -%}
+      {%- elif not (xui_api_timeout is defined and xui_api_timeout is not boolean and xui_api_timeout is integer and 0 < xui_api_timeout <= 120) -%}
       xui_api_timeout 无效，必须是 1 至 120 的整数秒
       {%- elif xui_api_ca_path is defined and not (xui_api_ca_path is string and xui_api_ca_path | length > 0 and xui_api_ca_path is match(_xui_ca_path_re)) -%}
       xui_api_ca_path 无效，必须是节点上的非空绝对路径

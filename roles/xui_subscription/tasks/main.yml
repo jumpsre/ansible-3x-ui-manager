@@ -1,28 +1,47 @@
 ---
 # 订阅不要求 Xray 正在运行。证据缺失、漂移或端口冲突均不得判断为关闭。
+- name: 初始化订阅检测阶段与诊断状态
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 初始化订阅检测
+    _xui_diag: ''
+
 - name: 独立检测订阅状态
   no_log: true
   diff: false
   block:
-    - name: 初始化订阅检测诊断状态
-      ansible.builtin.set_fact:
-        _xui_diag: ''
     - name: 校验面板连接并查询状态
       ansible.builtin.import_role:
         name: xui_api
         public: true
     - name: 首次读取订阅设置
       ansible.builtin.import_tasks: settings.yml
+      vars:
+        _xui_round: 首次
+    - name: 标记记录订阅设置与预期端口阶段
+      ansible.builtin.set_fact:
+        _xui_stage: 记录订阅设置与预期监听端口
+        _xui_diag: ''
     - name: 记录订阅设置和预期监听端口
       ansible.builtin.set_fact:
         _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub, _xui_sub_configured] }}"
         _xui_expected: "{{ ([_xui_web] + ([_xui_sub] if _xui_enabled else [])) | sort }}"
     - name: 首次核对监听端口
       ansible.builtin.import_tasks: sample.yml
+      vars:
+        _xui_round: 首次
     - name: 再次核对监听端口
       ansible.builtin.import_tasks: sample.yml
+      vars:
+        _xui_round: 再次
     - name: 再次读取订阅设置
       ansible.builtin.import_tasks: settings.yml
+      vars:
+        _xui_round: 再次
+    - name: 标记两次采样一致性核对阶段
+      ansible.builtin.set_fact:
+        _xui_stage: 核对两次采样一致性
+        _xui_diag: ''
     - name: 诊断两次检测的一致性
       ansible.builtin.set_fact:
         _xui_diag: >-
@@ -38,16 +57,40 @@
         fail_msg: "{{ _xui_diag | default('两次检测的面板进程或订阅设置不一致', true) }}"
         that: _xui_diag | default('', true) == ''
   rescue:
-    - name: 生成脱敏兜底诊断信息
+    - name: 整理脱敏失败阶段与兜底诊断信息
       ansible.builtin.set_fact:
+        _xui_failed_step: >-
+          {%- set task_name = (ansible_failed_task.name | default('', true)) | string | trim -%}
+          {%- set stage = (_xui_stage | default('', true)) | string | trim -%}
+          {%- if stage | length > 0 and task_name | length > 0 and task_name != stage -%}
+          {{ stage }} / {{ task_name }}
+          {%- elif task_name | length > 0 -%}
+          {{ task_name }}
+          {%- elif stage | length > 0 -%}
+          {{ stage }}
+          {%- else -%}
+          初始化订阅检测
+          {%- endif -%}
         _xui_fallback_diag: >-
-          {%- set msg = (ansible_failed_result.msg | default('')) | string -%}
-          {%- if ansible_failed_result.unreachable | default(false) -%}
+          {%- set res_ok = ansible_failed_result is defined and ansible_failed_result is mapping -%}
+          {%- set task_ok = ansible_failed_task is defined and ansible_failed_task is mapping -%}
+          {%- set msg = (ansible_failed_result.msg | default('', true)) | string if res_ok else '' -%}
+          {%- set stderr = ((ansible_failed_result.module_stderr | default('', true)) ~ ' ' ~ (ansible_failed_result.stderr | default('', true))) | string if res_ok else '' -%}
+          {%- set err = (msg ~ ' ' ~ stderr) | string -%}
+          {%- if res_ok and (ansible_failed_result.unreachable | default(false)) -%}
           节点连接中断或不可达，请核对 SSH 路由、代理与超时设置
-          {%- elif msg is search('(?i)sudo|become|escalation|privilege|permission denied|missing.*password') -%}
+          {%- elif not res_ok and not task_ok -%}
+          当前节点未记录具体任务失败信息（可能被同批其他节点触发中断，请确认剧本未启用 any_errors_fatal）
+          {%- elif err is search('(?i)sudo|become|escalation|privilege|permission denied|missing.*password|incorrect.*password') -%}
           远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
-          {%- elif msg is search('(?i)no such file|not found|executable') -%}
+          {%- elif err is search('(?i)is undefined|undefined variable|finalization of task args|templating|jinja') -%}
+          变量未定义或模板解析失败，请核对主机变量、Vault 解密状态及参数类型
+          {%- elif err is search('(?i)python|interpreter|no module named') -%}
+          目标节点 Python 解释器或运行环境异常，请核对节点 Python 3 安装与 ansible_python_interpreter 设置
+          {%- elif err is search('(?i)no such file|not found|executable') -%}
           节点缺少所需命令或路径不可访问，请核对标准安装路径 /usr/local/x-ui、/proc 及基础工具
+          {%- elif err is search('(?i)timed out|timeout|connection refused|unreachable|broken pipe|connection reset') -%}
+          节点连接或网络通信异常，请核对 SSH 连接、代理、防火墙与超时设置
           {%- else -%}
           该步骤执行异常，请检查 API、面板版本、节点提权（-b/-K）、订阅设置及端口监听状态
           {%- endif -%}
@@ -55,7 +98,7 @@
 
     - name: 报告无法判断订阅状态的原因
       ansible.builtin.fail:
-        msg: "无法判断订阅状态（{{ ansible_failed_task.name | default('未知步骤') }}）：{{ _xui_diag if (_xui_diag | default('', true) | length > 0) else _xui_fallback_diag }}"
+        msg: "无法判断订阅状态（{{ _xui_failed_step }}）：{{ _xui_diag if (_xui_diag | default('', true) | length > 0) else _xui_fallback_diag }}"
       no_log: false
 
 - name: 显示订阅检测结果

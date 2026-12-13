@@ -171,7 +171,7 @@ os.execv({real_readlink!r}, ["readlink", *sys.argv[1:]])
 
     inventory = base / "local.yml"
 
-    def write_inv(vars_override=None):
+    def build_host_vars(vars_override=None):
         host_vars = {
             "xui_api_origin": f"http://127.0.0.1:{http_server.server_port}",
             "xui_api_base_path": "/private-path/",
@@ -184,11 +184,20 @@ os.execv({real_readlink!r}, ["readlink", *sys.argv[1:]])
         for k, v in list(host_vars.items()):
             if v is None:
                 host_vars.pop(k)
-        inventory.write_text(json.dumps({"xui": {"hosts": {"one": host_vars}}}))
+        return host_vars
 
-    def run(ok=True, check=True, use_shims=False, **opts):
-        args = ["ansible-playbook", "-i", "local.yml", "config.yml", "--diff", "-vvv",
-                "-e", "xui_operation=subscription"]
+    def write_multi_inv(hosts_overrides):
+        inventory.write_text(json.dumps({
+            "xui": {"hosts": {name: build_host_vars(ov) for name, ov in hosts_overrides.items()}}
+        }))
+
+    def write_inv(vars_override=None):
+        write_multi_inv({"one": vars_override})
+
+    def run(ok=True, check=True, use_shims=False, play="config.yml", **opts):
+        args = ["ansible-playbook", "-i", "local.yml", play, "--diff", "-vvv"]
+        if play == "config.yml":
+            args += ["-e", "xui_operation=subscription"]
         if check:
             args.append("--check")
         path_prefix = f"{shim_dir}:{base}" if use_shims else str(base)
@@ -206,6 +215,7 @@ os.execv({real_readlink!r}, ["readlink", *sys.argv[1:]])
         output = result.stdout + result.stderr
         assert SECRET not in output, f"Leaked SECRET in output:\n{output[-2000:]}"
         assert "private-path" not in output, f"Leaked base path in output:\n{output[-2000:]}"
+        assert "未知步骤" not in output, f"Found 未知步骤 in output:\n{output[-2400:]}"
         assert (result.returncode == 0) == ok, output[-2400:]
         return output
 
@@ -372,6 +382,90 @@ os.execv({real_readlink!r}, ["readlink", *sys.argv[1:]])
         pid_file = base / "pid_seq"
         pid_file.write_text("20\n21\n")
         assert "两次采样期间面板主进程（MainPID）发生变化" in run(ok=False, MOCK_PID_FILE=str(pid_file))
+
+        # 12. 多节点失败/不可达互不串扰（回归：修复 any_errors_fatal 误中断导致的“未知步骤”）
+        reset_state()
+        ports([(2053, 12), (2096, 13)], proc20)
+        write_multi_inv({"bad": {"xui_api_token": None}, "hk01": {}})
+        out = run(ok=False)
+        assert "缺少面板 API 连接变量" in out and "校验面板 API 连接参数" in out
+        assert "订阅已开启，面板正在监听订阅端口" in out
+
+        reset_state()
+        write_multi_inv({
+            "offline": {
+                "ansible_connection": "ssh",
+                "ansible_host": "127.0.0.1",
+                "ansible_port": unused_port(),
+                "ansible_user": "deploy",
+                "ansible_ssh_extra_args": "-o ConnectTimeout=2 -o StrictHostKeyChecking=no -o ControlMaster=no -o BatchMode=yes",
+            },
+            "hk01": {},
+        })
+        out = run(ok=False, ANSIBLE_SSH_RETRIES="0")
+        assert "UNREACHABLE!" in out
+        assert "订阅已开启，面板正在监听订阅端口" in out
+
+        reset_state()
+        write_multi_inv({
+            "bad_missing": {"xui_api_token": None},
+            "bad_conn": {"xui_api_origin": f"http://127.0.0.1:{unused_port()}"},
+            "hk01": {},
+        })
+        out = run(ok=False)
+        assert "缺少面板 API 连接变量" in out
+        assert "连接失败" in out and "请求面板接口 server/status" in out
+        assert "订阅已开启，面板正在监听订阅端口" in out
+
+        # 13. no_log 内 become 失败与未定义变量模板失败诊断
+        reset_state()
+        write_inv({"ansible_become": True, "ansible_become_exe": "/nonexistent_sudo_bin"})
+        out = run(ok=False)
+        assert "请求面板接口 server/status" in out
+        assert "远端提权或权限失败" in out and "-b -K" in out
+
+        reset_state()
+        write_inv({"xui_api_origin": "https://{{ 1 / 0 }}"})
+        out = run(ok=False)
+        assert "校验面板 API 连接参数" in out and "变量未定义或模板解析失败" in out
+
+        reset_state()
+        write_inv({"ansible_python_interpreter": "/usr/bin/{{ _never_defined_var }}"})
+        out = run(ok=False)
+        assert "请求面板接口 server/status" in out and "变量未定义或模板解析失败" in out
+
+        # 14. 外部剧本启用 any_errors_fatal: true 时，被连带中断节点也不得落入“未知步骤”
+        reset_state()
+        (base / "fatal_sub.yml").write_text(json.dumps([{
+            "hosts": "xui",
+            "gather_facts": False,
+            "any_errors_fatal": True,
+            "roles": ["xui_subscription"],
+        }]))
+        write_multi_inv({"bad": {"xui_api_token": None}, "sibling": {}})
+        out = run(ok=False, play="fatal_sub.yml")
+        assert "校验面板 API 连接参数" in out
+        assert "当前节点未记录具体任务失败信息（可能被同批其他节点触发中断，请确认剧本未启用 any_errors_fatal）" in out
+
+        # 15. MainPID=0、缺少 /proc/<PID>/net/tcp 阶段诊断与布尔类型端口拦截
+        reset_state()
+        write_inv()
+        out = run(ok=False, MOCK_MAIN_PID="0")
+        assert "核对面板主进程（MainPID）" in out and "未运行或无有效主进程" in out
+
+        tcp_path = proc20 / "net/tcp"
+        tcp_bak = proc20 / "net/tcp.bak"
+        tcp_path.rename(tcp_bak)
+        try:
+            reset_state()
+            out = run(ok=False)
+            assert "读取面板 TCP 监听表（/proc/net/tcp）" in out and "无法读取 IPv4 TCP 监听表" in out
+        finally:
+            tcp_bak.rename(tcp_path)
+
+        reset_state()
+        state["settings"] = dict(subEnable=True, subPort=2096, webPort=True)
+        assert "webPort 缺失或不是 1 至 65535 的整数" in run(ok=False)
 
         print("PASS subscription_smoke")
     finally:

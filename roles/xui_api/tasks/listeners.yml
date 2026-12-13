@@ -1,5 +1,11 @@
 ---
 # tcp 表属于整个网络命名空间。只有 fd 中同 inode 的监听才归该进程。
+- name: 标记套接字描述符采集阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 采集面板进程套接字描述符（/proc/fd）
+    _xui_diag: ''
+
 - name: 安全采集套接字描述符
   no_log: true
   block:
@@ -17,7 +23,7 @@
       ansible.builtin.set_fact:
         _xui_diag: >-
           {%- set err = ((_xui_fd.msg | default('')) ~ ' ' ~ (_xui_fd.stderr | default('')) ~ ' ' ~ (ansible_failed_result.msg | default(''))) | string -%}
-          {%- if err is search('(?i)permission denied|operation not permitted|eacces|sudo|become') -%}
+          {%- if err is search('(?i)permission denied|operation not permitted|eacces|sudo|become|escalation|privilege|missing.*password|incorrect.*password') -%}
           节点权限不足，无法读取进程套接字描述符 /proc/<PID>/fd，请使用 -b（需密码时 -b -K）重试
           {%- else -%}
           无法采集进程套接字描述符 /proc/<PID>/fd（进程可能已退出、重启或处于短连接高频变动状态）
@@ -26,6 +32,12 @@
     - name: 采集进程套接字描述符失败
       ansible.builtin.fail:
         msg: "{{ _xui_diag }}"
+
+- name: 标记 TCP 监听表读取阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 读取面板 TCP 监听表（/proc/net/tcp）
+    _xui_diag: ''
 
 - name: 读取 IPv4 TCP 监听表
   ansible.builtin.command:
@@ -88,6 +100,12 @@
   ansible.builtin.assert:
     fail_msg: "{{ _xui_diag | default('TCP 监听表不可读或格式不正确', true) }}"
     that: _xui_diag | default('', true) == ''
+
+- name: 标记监听端口解析阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 解析面板监听端口集合
+    _xui_diag: ''
 
 - name: 区分目标进程和网络命名空间的监听端口
   no_log: true

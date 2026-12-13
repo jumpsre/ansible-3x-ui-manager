@@ -4,6 +4,17 @@
   no_log: true
   diff: false
   block:
+    - name: 标记面板接口请求阶段
+      ansible.builtin.set_fact:
+        _xui_stage: >-
+          {%- set ep = _endpoint | default('', true) | string -%}
+          {%- if ep in ['server/status', 'setting/all', 'xray/', 'xray/update'] -%}
+          请求面板接口 {{ ep }}
+          {%- else -%}
+          校验面板接口访问权限
+          {%- endif -%}
+        _xui_diag: ''
+
     - name: 诊断接口访问权限
       ansible.builtin.set_fact:
         _xui_diag: >-
@@ -42,11 +53,13 @@
     - name: 诊断面板接口响应
       ansible.builtin.set_fact:
         _xui_diag: >-
-          {%- set st = _response.status | default(0) | int -%}
-          {%- set msg = _response.msg | default('') | string -%}
-          {%- set ct = _response.content_type | default('') | string -%}
+          {%- set st = _response.status | default(0, true) | int -%}
+          {%- set msg = _response.msg | default('', true) | string -%}
+          {%- set ct = _response.content_type | default('', true) | string -%}
           {%- if st <= 0 -%}
-            {%- if msg is search('(?i)certificate|ssl|tls|self[- ]signed|hostname.*match|unknown ca|ca_path|x509|verify failed') -%}
+            {%- if msg is search('(?i)sudo|become|escalation|privilege|missing.*password|incorrect.*password') -%}
+              请求面板接口 {{ _endpoint }} 前远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
+            {%- elif msg is search('(?i)certificate|ssl|tls|self[- ]signed|hostname.*match|unknown ca|ca_path|x509|verify failed') -%}
               请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}），可能是自签证书、私有 CA 未信任、证书主机名/IP 不匹配或 xui_api_ca_path 不可读；请核对节点 CA 信任链或配置 xui_api_ca_path
             {%- elif msg is search('(?i)timed out|timeout') -%}
               请求面板接口 {{ _endpoint }} 超时（HTTP 状态 {{ st }}），请检查节点本机访问面板地址的连通性、防火墙或回环路由

@@ -6,6 +6,12 @@
   vars:
     owner: "{{ _xui_panel }}"
 
+- name: 标记监听端口归属核对阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: "{{ (_xui_round | default('', true)) ~ '核对监听端口归属与订阅端口冲突' }}"
+    _xui_diag: ''
+
 - name: 诊断监听端口归属与订阅端口冲突
   no_log: true
   ansible.builtin.set_fact:

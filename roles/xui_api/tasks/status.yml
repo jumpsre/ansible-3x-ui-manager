@@ -4,6 +4,12 @@
   vars:
     _endpoint: server/status
 
+- name: 标记面板版本与核心状态核对阶段
+  no_log: true
+  ansible.builtin.set_fact:
+    _xui_stage: 核对面板版本和核心状态
+    _xui_diag: ''
+
 - name: 诊断面板版本和核心状态
   no_log: true
   ansible.builtin.set_fact:

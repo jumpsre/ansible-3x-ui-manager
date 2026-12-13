@@ -48,6 +48,7 @@ def run(op="inspect", ok=True, check=False, both=False, play="config.yml", **opt
         "ANSIBLE_CONFIG": str(ROOT / "ansible.cfg"), **opts})
     output = result.stdout + result.stderr
     assert SECRET not in output and "private-path" not in output
+    assert "未知步骤" not in output, f"Found 未知步骤 in output:\n{output[-2400:]}"
     assert (result.returncode == 0) == ok, output[-2400:]
     print("PASS", op, ok, check, opts, flush=True)
     return output
@@ -239,5 +240,17 @@ print(20 if sys.argv[1] == "show" else "active")
     events.clear()
     run("ipv4", XRAY=core)
     assert "xray/update" not in events
+    version, core, mode = "3.12.0", "26.11.9", ""
+    script(base / "x-ui", 'print("3.12.0")')
+    multi_inv = json.loads(valid)
+    common_vars = multi_inv["xui"].pop("vars")
+    two_vars = {k: v for k, v in common_vars.items() if k != "xui_api_token"}
+    multi_inv["xui"]["hosts"] = {"one": dict(common_vars), "two": two_vars}
+    try:
+        inventory.write_text(json.dumps(multi_inv))
+        status_multi = run("status", ok=False, both=True)
+        assert "缺少面板 API 连接变量" in status_multi and "核心状态" in status_multi
+    finally:
+        inventory.write_text(valid)
     panel.shutdown()
     print("PASS API")
