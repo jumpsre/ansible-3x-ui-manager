@@ -119,6 +119,58 @@ sys.exit(99)
 
         do_POST = do_GET
 
+    def start_tls_server(cert_path, key_path):
+        srv = HTTPServer(("127.0.0.1", 0), Panel)
+        tls_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls_ctx.load_cert_chain(certfile=str(cert_path), keyfile=str(key_path))
+        srv.socket = tls_ctx.wrap_socket(srv.socket, server_side=True)
+        Thread(target=srv.serve_forever, daemon=True).start()
+        return srv
+
+    def make_ca_signed(prefix, cn, san, startdate=None, enddate=None, days="5"):
+        key_path = base / f"{prefix}.key"
+        csr_path = base / f"{prefix}.csr"
+        crt_path = base / f"{prefix}.pem"
+        ext_path = base / f"{prefix}.ext"
+        ext_path.write_text(f"basicConstraints=CA:FALSE\nkeyUsage=digitalSignature\nsubjectAltName={san}\n")
+        subprocess.run([
+            "openssl", "req", "-newkey", "rsa:2048", "-nodes",
+            "-keyout", str(key_path), "-out", str(csr_path), "-subj", f"/CN={cn}",
+        ], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if startdate and enddate:
+            ca_dir = base / f"cadb_{prefix}"
+            ca_dir.mkdir()
+            (ca_dir / "index.txt").write_text("")
+            (ca_dir / "serial").write_text("1000\n")
+            ca_cnf = ca_dir / "ca.cnf"
+            ca_cnf.write_text(f"""[ca]
+default_ca = CA_default
+[CA_default]
+dir = {ca_dir}
+database = $dir/index.txt
+new_certs_dir = $dir
+certificate = {ca_cert}
+private_key = {ca_key}
+serial = $dir/serial
+default_md = sha256
+policy = policy_any
+copy_extensions = none
+[policy_any]
+commonName = supplied
+""")
+            subprocess.run([
+                "openssl", "ca", "-batch", "-config", str(ca_cnf),
+                "-startdate", startdate, "-enddate", enddate,
+                "-extfile", str(ext_path), "-in", str(csr_path), "-out", str(crt_path),
+            ], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        else:
+            subprocess.run([
+                "openssl", "x509", "-req", "-in", str(csr_path),
+                "-CA", str(ca_cert), "-CAkey", str(ca_key), "-CAcreateserial",
+                "-out", str(crt_path), "-days", days, "-extfile", str(ext_path),
+            ], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        return crt_path, key_path
+
     cert_file = base / "cert.pem"
     key_file = base / "key.pem"
     subprocess.run([
@@ -127,14 +179,51 @@ sys.exit(99)
         "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1",
     ], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
-    http_server = HTTPServer(("127.0.0.1", 0), Panel)
-    https_server = HTTPServer(("127.0.0.1", 0), Panel)
-    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    ctx.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
-    https_server.socket = ctx.wrap_socket(https_server.socket, server_side=True)
+    ca_cert = base / "ca.pem"
+    ca_key = base / "ca.key"
+    subprocess.run([
+        "openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes",
+        "-keyout", str(ca_key), "-out", str(ca_cert), "-days", "30",
+        "-subj", "/CN=Test Root CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+    ], check=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
 
+    leaf_crt, leaf_key = make_ca_signed("leaf", "127.0.0.1", "IP:127.0.0.1")
+    chain_crt = base / "leaf-chain.pem"
+    chain_crt.write_text(leaf_crt.read_text() + "\n" + ca_cert.read_text())
+    mismatch_ip_crt, mismatch_ip_key = make_ca_signed("mis_ip", "127.0.0.2", "IP:127.0.0.2")
+    mismatch_dns_crt, mismatch_dns_key = make_ca_signed("mis_dns", "wrong-host.invalid", "DNS:wrong-host.invalid")
+    expired_crt, expired_key = make_ca_signed(
+        "expired", "127.0.0.1", "IP:127.0.0.1",
+        startdate="20200101000000Z", enddate="20200102000000Z",
+    )
+    future_crt, future_key = make_ca_signed(
+        "future", "127.0.0.1", "IP:127.0.0.1",
+        startdate="20350101000000Z", enddate="20350105000000Z",
+    )
+    bad_pem = base / "bad-ca.pem"
+    bad_pem.write_text("not a pem file\n")
+
+    http_server = HTTPServer(("127.0.0.1", 0), Panel)
     Thread(target=http_server.serve_forever, daemon=True).start()
-    Thread(target=https_server.serve_forever, daemon=True).start()
+
+    https_server = start_tls_server(cert_file, key_file)
+    ca_leaf_server = start_tls_server(leaf_crt, leaf_key)
+    ca_chain_server = start_tls_server(chain_crt, leaf_key)
+    mismatch_ip_server = start_tls_server(mismatch_ip_crt, mismatch_ip_key)
+    mismatch_dns_server = start_tls_server(mismatch_dns_crt, mismatch_dns_key)
+    expired_server = start_tls_server(expired_crt, expired_key)
+    future_server = start_tls_server(future_crt, future_key)
+    tls_servers = [
+        https_server,
+        ca_leaf_server,
+        ca_chain_server,
+        mismatch_ip_server,
+        mismatch_dns_server,
+        expired_server,
+        future_server,
+    ]
 
     inventory = base / "local.yml"
 
@@ -268,16 +357,75 @@ sys.exit(99)
             write_inv(override)
             assert expected in run(ok=False)
 
-        # 5. 自签 HTTPS 与 xui_api_ca_path（保持 TLS 证书校验不变）
+        # 5. TLS 证书校验细化诊断与 xui_api_ca_path（保持 validate_certs: true 不变）
         reset_state()
         write_inv({"xui_api_origin": f"https://127.0.0.1:{https_server.server_port}"})
-        assert "TLS 证书校验失败" in run(ok=False)
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书为自签且未受信任" in out
 
         write_inv({
             "xui_api_origin": f"https://127.0.0.1:{https_server.server_port}",
             "xui_api_ca_path": str(cert_file),
         })
         assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+
+        write_inv({"xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}"})
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "无法验证证书签发链" in out
+
+        write_inv({"xui_api_origin": f"https://127.0.0.1:{ca_chain_server.server_port}"})
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书链包含未受信任的自签根/私有 CA" in out
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}",
+            "xui_api_ca_path": str(ca_cert),
+        })
+        assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{mismatch_ip_server.server_port}",
+            "xui_api_ca_path": str(ca_cert),
+        })
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书主机名或 IP 与访问地址不匹配" in out
+        assert "127.0.0.2" not in out
+
+        write_inv({
+            "xui_api_origin": f"https://localhost:{mismatch_dns_server.server_port}",
+            "xui_api_ca_path": str(ca_cert),
+        })
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书主机名或 IP 与访问地址不匹配" in out
+        assert "wrong-host.invalid" not in out
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{expired_server.server_port}",
+            "xui_api_ca_path": str(ca_cert),
+        })
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书已过期" in out
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{future_server.server_port}",
+            "xui_api_ca_path": str(ca_cert),
+        })
+        out = run(ok=False)
+        assert "TLS 证书校验失败" in out and "证书尚未生效" in out
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}",
+            "xui_api_ca_path": str(base / "missing-ca.pem"),
+        })
+        out = run(ok=False)
+        assert "读取本地文件失败" in out and "xui_api_ca_path" in out
+
+        write_inv({
+            "xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}",
+            "xui_api_ca_path": str(bad_pem),
+        })
+        out = run(ok=False)
+        assert "加载 xui_api_ca_path 失败" in out and "PEM" in out
 
         # 6. 连接失败、HTTP 状态码与非 JSON / HTML / success=false
         write_inv({"xui_api_origin": f"http://127.0.0.1:{unused_port()}"})
@@ -386,4 +534,5 @@ sys.exit(99)
     finally:
         forbidden_proc.chmod(0o700)
         http_server.shutdown()
-        https_server.shutdown()
+        for srv in tls_servers:
+            srv.shutdown()

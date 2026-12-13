@@ -59,8 +59,22 @@
           {%- if st <= 0 -%}
             {%- if msg is search('(?i)sudo|become|escalation|privilege|missing.*password|incorrect.*password') -%}
               请求面板接口 {{ _endpoint }} 前远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
-            {%- elif msg is search('(?i)certificate|ssl|tls|self[- ]signed|hostname.*match|unknown ca|ca_path|x509|verify failed') -%}
-              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}），可能是自签证书、私有 CA 未信任、证书主机名/IP 不匹配或 xui_api_ca_path 不可读；请核对节点 CA 信任链或配置 xui_api_ca_path
+            {%- elif msg is search('(?i)no certificate or crl found|pem routines|no start line|bad end line|x509 lib') -%}
+              请求面板接口 {{ _endpoint }} 时加载 xui_api_ca_path 失败（HTTP 状态 {{ st }}）：CA 证书文件格式无效或不含有效 PEM 证书；请核对节点上的 xui_api_ca_path 文件内容
+            {%- elif msg is search('(?i)certificate has expired|cert.*expired') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：证书已过期；请在节点上续期面板 TLS 证书并重载面板服务（如核对 acme.sh 自动续期任务与证书有效期）
+            {%- elif msg is search('(?i)certificate is not yet valid|not yet valid') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：证书尚未生效或节点系统时间异常；请核对节点系统时钟与证书有效期
+            {%- elif msg is search('(?i)ip address mismatch|hostname mismatch|doesn\'t match|does not match|subject alternative name') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：证书主机名或 IP 与访问地址不匹配；请核对证书 SAN 与 xui_api_origin
+            {%- elif msg is search('(?i)self[- ]signed certificate in certificate chain') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：证书链包含未受信任的自签根/私有 CA；请将对应 CA 加入节点系统信任库或按主机配置 xui_api_ca_path
+            {%- elif msg is search('(?i)self[- ]signed certificate|self[- ]signed') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：证书为自签且未受信任；请替换为受信任 CA 签发的证书，或将该证书配置到 xui_api_ca_path
+            {%- elif msg is search('(?i)unable to get local issuer certificate|unable to get issuer certificate|unable to verify the first certificate|unknown ca') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书校验失败（HTTP 状态 {{ st }}）：无法验证证书签发链（可能证书链不完整、私有 CA 未信任或节点系统 CA 过旧）；请核对面板完整证书链、节点 ca-certificates 或按主机配置 xui_api_ca_path
+            {%- elif msg is search('(?i)certificate|ssl|tls|x509|verify failed') -%}
+              请求面板接口 {{ _endpoint }} 时 TLS 证书或握手校验失败（HTTP 状态 {{ st }}）；请核对面板证书有效性、节点 CA 信任链与 xui_api_ca_path
             {%- elif msg is search('(?i)timed out|timeout') -%}
               请求面板接口 {{ _endpoint }} 超时（HTTP 状态 {{ st }}），请检查节点本机访问面板地址的连通性、防火墙或回环路由
             {%- elif msg is search('(?i)name or service not known|nodename nor servname|temporary failure in name resolution|getaddrinfo|gaierror') -%}

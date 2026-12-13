@@ -233,6 +233,7 @@ xui_api_token: "替换为已有令牌本身"
 ```
 
 - origin 不含路径或尾斜杠。HTTPS 使用节点信任链和主机名校验，可指定节点上的 CA 文件。仅允许 127.0.0.1 使用明文 HTTP。基础路径默认 `/`，可带多级路径，不包含 `panel/api`。令牌不带 Bearer 前缀。超时单位为秒。
+- `xui_api` 始终开启 TLS 证书与主机名/IP 校验（`validate_certs: true`），不支持全局跳过；校验失败时按脱敏类别提示具体原因（证书已过期、证书尚未生效、主机名或 IP 不匹配、自签证书/私有 CA 未信任、签发链不完整、`xui_api_ca_path` 不可读或 PEM 无效）。公信 CA 证书（如 Let's Encrypt 短期 IP 证书或域名证书）过期时，需在对应节点续期证书、重载面板并确认自动续期任务未被其它脚本覆盖；自签或私有 CA 场景可在对应 `inventory/host_vars/<主机>.yml` 中配置 `xui_api_ca_path` 指向节点上的 PEM 证书路径。
 - 禁止代理、重定向和 netrc。HTTP 200 且 JSON 中 `success` 为布尔真才继续。敏感任务使用 `no_log` 并禁用 diff。不要开启调试器、持久化变量、打印 hostvars、记录 HTTP 头和正文或提交任何真实连接信息。检查面板和反向代理的访问日志策略。Vault 只保护静态文件，控制端和目标机均须可信。
 - 已核对 [v3.4.2 认证](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/controller/api.go) 和 [v3.12.0 权限](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/internal/web/controller/api.go)。前者使用启用的 API 令牌，后者 status 可用 monitor，setting 和 xray 接口需 admin。不要把 node-admin 当作 admin。地址或权限错误时可能返回 401、403、404 或登录页面。未适配其它版本、开发版和二次打包版本。
 - 标准安装目录为 `/usr/local/x-ui`，除 status 与 subscription 外要求 active 面板、可读 Linux /proc、systemctl、find、readlink、cat 等常用命令。status 与 subscription 仅调用面板 API，无需提权（不加 -b/-K）且不访问 /proc。运行文件相关操作要求唯一的标准 Xray 子进程和 `-c bin/config.json`。导出和备份需要 dd 支持 conv=fsync、sync 和私有目录写权限。剧本不直接访问数据库。
@@ -296,7 +297,7 @@ python tests/import_host_key.py
 - `tests/smoke.py`：使用本地连接与模拟 `systemctl`，验证 `manage.yml` 的参数预检、只读状态查询、启停预演与幂等、分批滚动重启、故障或超时停批及角色独立复用。
 - `tests/policy.py`：使用合成配置，验证 `xui_config` 出口策略转换、`ForceIPv4` / `targetStrategy` / `::/0` 拦截以及对不支持协议与字段的拒绝。
 - `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅开关检测、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
-- `tests/subscription_smoke.py`：使用本地 HTTP 与自签 HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启/关闭（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、TLS 证书与 `xui_api_ca_path`、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
+- `tests/subscription_smoke.py`：使用本地 HTTP 与自签/私有 CA HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启/关闭（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、细化 TLS 证书校验失败分类（自签、私有 CA 链未信任、签发链不完整、IP/主机名不匹配、已过期、未生效、`xui_api_ca_path` 信任/缺失/无效 PEM）与脱敏、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
 - `tests/import_smoke.py`：使用隔离 `HOME`、临时清单与合成数据，验证 `import.yml` 的控制端密码文件校验、字段语法与路径规范化、原子创建、已有 `host_vars` 语义比对与严禁自动覆盖、脱敏报错分类以及 `import_ssh.yml` 连接参数隔离。
 - `tests/import_host_key.py`：使用临时主机密钥、通过标准输入输出通信的 `sshd`（不监听网络端口）与登录替身，验证真实 OpenSSH 握手与指纹登记、`ProxyJump` 跳板严格配置检查、SSH 登录分类诊断及已有空占位文件的保护。
 
