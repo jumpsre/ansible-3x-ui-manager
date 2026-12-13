@@ -108,7 +108,8 @@ sys.exit(99)
                     obj["panelVersion"] = state["panel_version"]
             elif endpoint == "setting/all":
                 assert self.command == "POST"
-                obj = dict(state["settings"])
+                override = getattr(self.server, "settings_override", None)
+                obj = dict(override if override is not None else state["settings"])
             else:
                 self.send_error(404, "not found")
                 return
@@ -207,6 +208,9 @@ commonName = supplied
 
     http_server = HTTPServer(("127.0.0.1", 0), Panel)
     Thread(target=http_server.serve_forever, daemon=True).start()
+    http_server_closed = HTTPServer(("127.0.0.1", 0), Panel)
+    http_server_closed.settings_override = dict(subEnable=False, subPort=2096, webPort=2053)
+    Thread(target=http_server_closed.serve_forever, daemon=True).start()
 
     https_server = start_tls_server(cert_file, key_file)
     ca_leaf_server = start_tls_server(leaf_crt, leaf_key)
@@ -276,13 +280,16 @@ commonName = supplied
         return output
 
     try:
-        # 1. 开启（subEnable=true）：--check 与正式执行一致、只调用一次 setting/all、兼容异常或缺失的端口字段
+        # 1. 开启（subEnable=true）：Ansible 原生红色 FAILED!、--check 与正式执行一致、只调用一次 setting/all、兼容异常或缺失的端口字段
         write_inv()
         for check_mode in (False, True):
             reset_state()
-            out = run(ok=True, check=check_mode)
+            out = run(ok=False, check=check_mode)
+            assert "TASK [xui_subscription : 显示订阅检测结果]" in out
+            assert "fatal: [one]: FAILED!" in out
             assert "订阅服务已开启（订阅端口：2096）" in out
             assert "订阅服务已关闭" not in out
+            assert "无法判断订阅状态" not in out
             assert state["events"] == ["server/status", "setting/all"]
 
         for sub_port in ("__OMIT__", 0, "", None, True, "bad", 70000, SECRET):
@@ -290,30 +297,44 @@ commonName = supplied
             state["settings"] = dict(subEnable=True, webPort=2096)
             if sub_port != "__OMIT__":
                 state["settings"]["subPort"] = sub_port
-            out = run(ok=True)
+            out = run(ok=False)
+            assert "fatal: [one]: FAILED!" in out
             assert "订阅服务已开启" in out and "订阅端口：" not in out
+            assert "无法判断订阅状态" not in out
 
         reset_state()
         state["settings"] = dict(subEnable=True, subPort=2096)
-        assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+        out = run(ok=False)
+        assert "fatal: [one]: FAILED!" in out
+        assert "订阅服务已开启（订阅端口：2096）" in out
+        assert "无法判断订阅状态" not in out
 
         reset_state()
         state["settings"] = dict(subEnable=True, subPort=2096, webPort=2096)
-        assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+        out = run(ok=False)
+        assert "fatal: [one]: FAILED!" in out
+        assert "订阅服务已开启（订阅端口：2096）" in out
+        assert "无法判断订阅状态" not in out
 
         for ver, cstate in (("3.4.2", "stop"), ("3.12.0", "running")):
             reset_state()
             state["panel_version"] = ver
             state["core_state"] = cstate
-            assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+            out = run(ok=False)
+            assert "fatal: [one]: FAILED!" in out
+            assert "订阅服务已开启（订阅端口：2096）" in out
+            assert "无法判断订阅状态" not in out
 
-        # 2. 关闭（subEnable=false）：与端口和 /proc 无关
-        reset_state()
-        state["settings"] = dict(subEnable=False, subPort=2096, webPort=2053)
-        out = run(ok=True)
-        assert "订阅服务已关闭（订阅端口：2096）" in out
-        assert "订阅服务已开启" not in out
-        assert state["events"] == ["server/status", "setting/all"]
+        # 2. 关闭（subEnable=false）：绿色 ok 输出，纯关闭批量返回 0，与开启节点同批互不阻断
+        for check_mode in (False, True):
+            reset_state()
+            state["settings"] = dict(subEnable=False, subPort=2096, webPort=2053)
+            out = run(ok=True, check=check_mode)
+            assert "ok: [one]" in out
+            assert "订阅服务已关闭（订阅端口：2096）" in out
+            assert "订阅服务已开启" not in out
+            assert "FAILED!" not in out
+            assert state["events"] == ["server/status", "setting/all"]
 
         for sub_port in ("__OMIT__", 0, "", None, SECRET):
             reset_state()
@@ -321,7 +342,33 @@ commonName = supplied
             if sub_port != "__OMIT__":
                 state["settings"]["subPort"] = sub_port
             out = run(ok=True)
+            assert "ok: [one]" in out
             assert "订阅服务已关闭" in out and "订阅端口：" not in out
+            assert "FAILED!" not in out
+
+        reset_state()
+        write_multi_inv({
+            "off01": {"xui_api_origin": f"http://127.0.0.1:{http_server_closed.server_port}"},
+            "off02": {"xui_api_origin": f"http://127.0.0.1:{http_server_closed.server_port}"},
+        })
+        out = run(ok=True)
+        assert "ok: [off01]" in out and "ok: [off02]" in out
+        assert "订阅服务已关闭（订阅端口：2096）" in out
+        assert "订阅服务已开启" not in out
+        assert "FAILED!" not in out
+
+        reset_state()
+        write_multi_inv({
+            "sub_on": {},
+            "sub_off": {"xui_api_origin": f"http://127.0.0.1:{http_server_closed.server_port}"},
+        })
+        out = run(ok=False, ANSIBLE_NOCOLOR="0", ANSIBLE_FORCE_COLOR="1")
+        assert "\x1b[0;31mfatal: [sub_on]: FAILED!" in out
+        assert "订阅服务已开启（订阅端口：2096）" in out
+        assert "\x1b[0;32mok: [sub_off]" in out
+        assert "订阅服务已关闭（订阅端口：2096）" in out
+        assert "无法判断订阅状态" not in out
+        write_inv()
 
         # 3. subEnable 缺失、非布尔或 obj 非对象时脱敏报错
         for bad_enable in ("__OMIT__", "true", 1, 0, None, SECRET):
@@ -363,11 +410,13 @@ commonName = supplied
         out = run(ok=False)
         assert "TLS 证书校验失败" in out and "证书为自签且未受信任" in out
 
+        state["settings"]["subEnable"] = False
         write_inv({
             "xui_api_origin": f"https://127.0.0.1:{https_server.server_port}",
             "xui_api_ca_path": str(cert_file),
         })
-        assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+        out = run(ok=True)
+        assert "ok: [one]" in out and "订阅服务已关闭（订阅端口：2096）" in out
 
         write_inv({"xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}"})
         out = run(ok=False)
@@ -377,11 +426,14 @@ commonName = supplied
         out = run(ok=False)
         assert "TLS 证书校验失败" in out and "证书链包含未受信任的自签根/私有 CA" in out
 
+        state["settings"]["subEnable"] = False
         write_inv({
             "xui_api_origin": f"https://127.0.0.1:{ca_leaf_server.server_port}",
             "xui_api_ca_path": str(ca_cert),
         })
-        assert "订阅服务已开启（订阅端口：2096）" in run(ok=True)
+        out = run(ok=True)
+        assert "ok: [one]" in out and "订阅服务已关闭（订阅端口：2096）" in out
+        reset_state()
 
         write_inv({
             "xui_api_origin": f"https://127.0.0.1:{mismatch_ip_server.server_port}",
@@ -474,6 +526,8 @@ commonName = supplied
         write_multi_inv({"bad": {"xui_api_token": None}, "hk01": {}})
         out = run(ok=False)
         assert "缺少面板 API 连接变量" in out and "校验面板 API 连接参数" in out
+        assert "fatal: [hk01]: FAILED!" in out
+        assert "TASK [xui_subscription : 显示订阅检测结果]" in out
         assert "订阅服务已开启（订阅端口：2096）" in out
 
         reset_state()
@@ -489,6 +543,7 @@ commonName = supplied
         })
         out = run(ok=False, ANSIBLE_SSH_RETRIES="0")
         assert "UNREACHABLE!" in out
+        assert "fatal: [hk01]: FAILED!" in out
         assert "订阅服务已开启（订阅端口：2096）" in out
 
         reset_state()
@@ -496,11 +551,15 @@ commonName = supplied
             "bad_missing": {"xui_api_token": None},
             "bad_conn": {"xui_api_origin": f"http://127.0.0.1:{unused_port()}"},
             "hk01": {},
+            "hk02": {"xui_api_origin": f"http://127.0.0.1:{http_server_closed.server_port}"},
         })
         out = run(ok=False)
         assert "缺少面板 API 连接变量" in out
         assert "连接失败" in out and "请求面板接口 server/status" in out
+        assert "fatal: [hk01]: FAILED!" in out
         assert "订阅服务已开启（订阅端口：2096）" in out
+        assert "ok: [hk02]" in out
+        assert "订阅服务已关闭（订阅端口：2096）" in out
 
         reset_state()
         write_inv({"ansible_become": True, "ansible_become_exe": "/nonexistent_sudo_bin"})
@@ -534,5 +593,6 @@ commonName = supplied
     finally:
         forbidden_proc.chmod(0o700)
         http_server.shutdown()
+        http_server_closed.shutdown()
         for srv in tls_servers:
             srv.shutdown()

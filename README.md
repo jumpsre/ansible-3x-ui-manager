@@ -254,7 +254,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 | --- | --- |
 | status | GET server/status，只显示已校验的面板版本及核心状态。上游返回缓存状态 |
 | inspect（默认） | xui_config 结合状态与 SSH 读取的 bin/config.json，显示入站、出口、直连和策略计数 |
-| subscription | 独立的 xui_subscription 通过 API 校验连接后读取 POST setting/all 的 subEnable 开关，无需提权、不访问 /proc，也不要求运行中的核心 |
+| subscription | 独立的 xui_subscription 通过 API 校验连接后读取 POST setting/all 的 subEnable 开关（关闭输出绿色 ok，开启输出红色 FAILED! 告警），无需提权、不访问 /proc，也不要求运行中的核心 |
 | export | 仅在节点生成包含 runtime 的 export-*.json，--check 只预测 |
 | ipv4 | --check 仅根据运行文件预估，实际应用还需读取、复核并更新持久模板 |
 
@@ -264,7 +264,11 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 
 **如何看输出**。剧本和任务名称、操作预演、校验提示和检测结果使用中文。服务状态在中文说明后保留 systemd 原始字段，例如 `x-ui.service 未激活 （LoadState=loaded ActiveState=inactive SubState=dead）`。面板返回的核心状态 `running`、`stop`、`error` 分别显示为“运行中”“已停止”“异常”。Ansible 原生的 `PLAY`、`TASK`、`ok`、`changed`、`skipping`、`PLAY RECAP`、模块报错和敏感信息隐藏提示等仍可能显示英文。角色名、命令和传参不变。
 
-**订阅开关检测**。仅依据面板 `POST setting/all` 返回的布尔字段 `subEnable`（对应面板“订阅设置 → 常规 → 启用订阅服务”）判断：`subEnable` 为真时报告“订阅服务已开启”，为假时报告“订阅服务已关闭”；若返回了 1 至 65535 的整数 `subPort`，仅附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，也不读取 `/proc` 或要求 `-b/-K` 提权。`subEnable` 缺失或非布尔值，以及连接、认证、TLS 证书或版本校验异常时，均输出具体失败阶段及脱敏中文诊断（不含 URL、令牌、密码和正文）并返回失败。不访问订阅链接，不验证订阅端口监听、反代或公网可达性。
+**订阅开关检测**。仅依据面板 `POST setting/all` 返回的布尔字段 `subEnable`（对应面板“订阅设置 → 常规 → 启用订阅服务”）判断：
+- `subEnable` 为假时：以正常绿色 `ok:` 输出“订阅服务已关闭”；同批节点全部关闭时剧本返回退出码 `0`。
+- `subEnable` 为真时：以 Ansible 原生红色 `FAILED!` 告警输出“订阅服务已开启”，并使剧本返回非 0 退出码，但不阻断同批其它节点的检测与输出。
+- 若返回了 1 至 65535 的整数 `subPort`，仅在“订阅服务已开启”或“订阅服务已关闭”后附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，也不读取 `/proc` 或要求 `-b/-K` 提权。
+- 与上述明确开关结果不同，当 `subEnable` 缺失或非布尔值，或发生连接、认证、TLS 证书、版本校验等异常时，会进入异常兜底，输出“无法判断订阅状态（<阶段>）：<脱敏中文诊断>”（不含 URL、令牌、密码和正文）并标记该节点失败，同样不阻断同批其它节点。不访问订阅链接，不验证订阅端口监听、反代或公网可达性。
 
 ## 严格直连 IPv4
 
@@ -297,7 +301,7 @@ python tests/import_host_key.py
 - `tests/smoke.py`：使用本地连接与模拟 `systemctl`，验证 `manage.yml` 的参数预检、只读状态查询、启停预演与幂等、分批滚动重启、故障或超时停批及角色独立复用。
 - `tests/policy.py`：使用合成配置，验证 `xui_config` 出口策略转换、`ForceIPv4` / `targetStrategy` / `::/0` 拦截以及对不支持协议与字段的拒绝。
 - `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅开关检测、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
-- `tests/subscription_smoke.py`：使用本地 HTTP 与自签/私有 CA HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启/关闭（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、细化 TLS 证书校验失败分类（自签、私有 CA 链未信任、签发链不完整、IP/主机名不匹配、已过期、未生效、`xui_api_ca_path` 信任/缺失/无效 PEM）与脱敏、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
+- `tests/subscription_smoke.py`：使用本地 HTTP 与自签/私有 CA HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启原生红色 `FAILED!` 告警（不落入异常兜底）、关闭绿色 `ok:` 及纯关闭批量返回 0、混合开启/关闭/异常同批互不阻断（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、细化 TLS 证书校验失败分类（自签、私有 CA 链未信任、签发链不完整、IP/主机名不匹配、已过期、未生效、`xui_api_ca_path` 信任/缺失/无效 PEM）与脱敏、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
 - `tests/import_smoke.py`：使用隔离 `HOME`、临时清单与合成数据，验证 `import.yml` 的控制端密码文件校验、字段语法与路径规范化、原子创建、已有 `host_vars` 语义比对与严禁自动覆盖、脱敏报错分类以及 `import_ssh.yml` 连接参数隔离。
 - `tests/import_host_key.py`：使用临时主机密钥、通过标准输入输出通信的 `sshd`（不监听网络端口）与登录替身，验证真实 OpenSSH 握手与指纹登记、`ProxyJump` 跳板严格配置检查、SSH 登录分类诊断及已有空占位文件的保护。
 

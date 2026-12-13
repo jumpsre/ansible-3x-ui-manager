@@ -196,15 +196,25 @@ print(20 if sys.argv[1] == "show" else "active")
     assert exported.stat().st_mode & 0o777 == 0o600
     assert json.loads(exported.read_text())["runtime"]["test"] == original["test"]
     events.clear()
-    output = run("subscription", check=True)
+    output = run("subscription", ok=False, check=True)
     assert "TASK [xui_subscription : 显示订阅检测结果]" in output
+    assert "fatal: [one]: FAILED!" in output
     assert "订阅服务已开启（订阅端口：2096）" in output
+    assert "无法判断订阅状态" not in output
     assert events == ["server/status", "setting/all"]
     settings["subEnable"] = False
     events.clear()
     # 即使伪 /proc 中仍保留 2096 监听，订阅检测仅依据 subEnable 开关，不受端口监听影响。
-    assert "订阅服务已关闭（订阅端口：2096）" in run("subscription")
+    sub_off = run("subscription")
+    assert "ok: [one]" in sub_off
+    assert "订阅服务已关闭（订阅端口：2096）" in sub_off
+    assert "FAILED!" not in sub_off
     assert events == ["server/status", "setting/all"]
+    events.clear()
+    sub_batch_off = run("subscription", both=True)
+    assert "ok: [one]" in sub_batch_off and "ok: [two]" in sub_batch_off
+    assert "订阅服务已关闭（订阅端口：2096）" in sub_batch_off
+    assert "FAILED!" not in sub_batch_off
     settings["subEnable"] = "false"
     sub_fail = run("subscription", ok=False)
     assert "无法判断订阅状态" in sub_fail

@@ -102,6 +102,9 @@
         msg: "无法判断订阅状态（{{ _xui_failed_step }}）：{{ _xui_diag if (_xui_diag | default('', true) | length > 0) else _xui_fallback_diag }}"
       no_log: false
 
+# 位于 block/rescue 之外，避免落入异常兜底，也不阻断同批其它节点检测。
+# 关闭时以 debug 正常绿色 ok 输出，开启时通过 failed_when 触发 Ansible 原生红色 FAILED!。
 - name: 显示订阅检测结果
   ansible.builtin.debug:
-    msg: "{{ ('订阅服务已开启' if _xui_sub_enabled else '订阅服务已关闭') ~ (('（订阅端口：' ~ (_xui_sub_port | int) ~ '）') if (_xui_sub_port | int > 0) else '') }}"
+    msg: "{{ ('订阅服务已开启' if (_xui_sub_enabled | bool) else '订阅服务已关闭') ~ (('（订阅端口：' ~ (_xui_sub_port | int) ~ '）') if (_xui_sub_port | int > 0) else '') }}"
+  failed_when: _xui_sub_enabled | bool
