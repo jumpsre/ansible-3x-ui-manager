@@ -235,14 +235,14 @@ xui_api_token: "替换为已有令牌本身"
 - origin 不含路径或尾斜杠。HTTPS 使用节点信任链和主机名校验，可指定节点上的 CA 文件。仅允许 127.0.0.1 使用明文 HTTP。基础路径默认 `/`，可带多级路径，不包含 `panel/api`。令牌不带 Bearer 前缀。超时单位为秒。
 - 禁止代理、重定向和 netrc。HTTP 200 且 JSON 中 `success` 为布尔真才继续。敏感任务使用 `no_log` 并禁用 diff。不要开启调试器、持久化变量、打印 hostvars、记录 HTTP 头和正文或提交任何真实连接信息。检查面板和反向代理的访问日志策略。Vault 只保护静态文件，控制端和目标机均须可信。
 - 已核对 [v3.4.2 认证](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/controller/api.go) 和 [v3.12.0 权限](https://github.com/MHSanaei/3x-ui/blob/v3.12.0/internal/web/controller/api.go)。前者使用启用的 API 令牌，后者 status 可用 monitor，setting 和 xray 接口需 admin。不要把 node-admin 当作 admin。地址或权限错误时可能返回 401、403、404 或登录页面。未适配其它版本、开发版和二次打包版本。
-- 标准安装目录为 `/usr/local/x-ui`，除 status 外要求 active 面板、可读 Linux /proc、systemctl、find、readlink、cat 等常用命令。订阅另需支持 -az 的 grep。运行文件相关操作要求唯一的标准 Xray 子进程和 `-c bin/config.json`。导出和备份需要 dd 支持 conv=fsync、sync 和私有目录写权限。剧本不直接访问数据库。
+- 标准安装目录为 `/usr/local/x-ui`，除 status 与 subscription 外要求 active 面板、可读 Linux /proc、systemctl、find、readlink、cat 等常用命令。status 与 subscription 仅调用面板 API，无需提权（不加 -b/-K）且不访问 /proc。运行文件相关操作要求唯一的标准 Xray 子进程和 `-c bin/config.json`。导出和备份需要 dd 支持 conv=fsync、sync 和私有目录写权限。剧本不直接访问数据库。
 
 ## 配置与订阅
 
 ```sh
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -e xui_operation=status
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K
-ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=subscription --check
+ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -e xui_operation=subscription
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=export
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=ipv4 --check
 # 明确允许面板自愈、保存及自动热更新或重启后再执行
@@ -253,7 +253,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 | --- | --- |
 | status | GET server/status，只显示已校验的面板版本及核心状态。上游返回缓存状态 |
 | inspect（默认） | xui_config 结合状态与 SSH 读取的 bin/config.json，显示入站、出口、直连和策略计数 |
-| subscription | 独立的 xui_subscription 两次读取 POST setting/all，与 MainPID 的两次 TCP 监听快照交叉核对，无需运行中的核心 |
+| subscription | 独立的 xui_subscription 通过 API 校验连接后读取 POST setting/all 的 subEnable 开关，无需提权、不访问 /proc，也不要求运行中的核心 |
 | export | 仅在节点生成包含 runtime 的 export-*.json，--check 只预测 |
 | ipv4 | --check 仅根据运行文件预估，实际应用还需读取、复核并更新持久模板 |
 
@@ -263,7 +263,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 
 **如何看输出**。剧本和任务名称、操作预演、校验提示和检测结果使用中文。服务状态在中文说明后保留 systemd 原始字段，例如 `x-ui.service 未激活 （LoadState=loaded ActiveState=inactive SubState=dead）`。面板返回的核心状态 `running`、`stop`、`error` 分别显示为“运行中”“已停止”“异常”。Ansible 原生的 `PLAY`、`TASK`、`ok`、`changed`、`skipping`、`PLAY RECAP`、模块报错和敏感信息隐藏提示等仍可能显示英文。角色名、命令和传参不变。
 
-**订阅三态**。subEnable 为真且面板仅监听 Web 和订阅端口，订阅端口无额外监听时报告“订阅已开启，面板正在监听订阅端口”。为假且只监听 Web、订阅端口无人监听时报告“订阅已关闭，订阅端口无监听”（当 subPort 未设置或为 0 时提示未配置独立订阅端口）。考虑 XUI_PORT 覆盖（空值忽略），并兼容已禁用 IPv6（无 `/proc/<pid>/net/tcp6`）的节点。设置缺失、端口重叠、进程变化、权限不足、证据冲突等均输出失败步骤名及脱敏中文诊断（不含 URL、令牌、密码和正文）并返回失败。不访问订阅链接，不验证证书、反代或公网可达性。
+**订阅开关检测**。仅依据面板 `POST setting/all` 返回的布尔字段 `subEnable`（对应面板“订阅设置 → 常规 → 启用订阅服务”）判断：`subEnable` 为真时报告“订阅服务已开启”，为假时报告“订阅服务已关闭”；若返回了 1 至 65535 的整数 `subPort`，仅附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，也不读取 `/proc` 或要求 `-b/-K` 提权。`subEnable` 缺失或非布尔值，以及连接、认证、TLS 证书或版本校验异常时，均输出具体失败阶段及脱敏中文诊断（不含 URL、令牌、密码和正文）并返回失败。不访问订阅链接，不验证订阅端口监听、反代或公网可达性。
 
 ## 严格直连 IPv4
 
@@ -295,8 +295,8 @@ python tests/import_host_key.py
 
 - `tests/smoke.py`：使用本地连接与模拟 `systemctl`，验证 `manage.yml` 的参数预检、只读状态查询、启停预演与幂等、分批滚动重启、故障或超时停批及角色独立复用。
 - `tests/policy.py`：使用合成配置，验证 `xui_config` 出口策略转换、`ForceIPv4` / `targetStrategy` / `::/0` 拦截以及对不支持协议与字段的拒绝。
-- `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅三态、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
-- `tests/subscription_smoke.py`：使用本地 HTTP 与自签 HTTPS 模拟面板、伪 `/proc` 进程与权限替身及模拟 `systemctl`，验证 `xui_subscription` / `xui_api` 对缺失或未解密变量、TLS 证书与 `xui_api_ca_path`、HTTP 401/403/404/302/HTML、版本校验、`/proc` 提权提示、`subEnable=false` 与未配置 `subPort`、空 `XUI_PORT=`、无 IPv6 `tcp6`、端口冲突及采样漂移的修复与分阶段脱敏诊断。
+- `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅开关检测、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
+- `tests/subscription_smoke.py`：使用本地 HTTP 与自签 HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启/关闭（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、TLS 证书与 `xui_api_ca_path`、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
 - `tests/import_smoke.py`：使用隔离 `HOME`、临时清单与合成数据，验证 `import.yml` 的控制端密码文件校验、字段语法与路径规范化、原子创建、已有 `host_vars` 语义比对与严禁自动覆盖、脱敏报错分类以及 `import_ssh.yml` 连接参数隔离。
 - `tests/import_host_key.py`：使用临时主机密钥、通过标准输入输出通信的 `sshd`（不监听网络端口）与登录替身，验证真实 OpenSSH 握手与指纹登记、`ProxyJump` 跳板严格配置检查、SSH 登录分类诊断及已有空占位文件的保护。
 

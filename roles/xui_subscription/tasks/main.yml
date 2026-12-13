@@ -1,61 +1,62 @@
 ---
-# 订阅不要求 Xray 正在运行。证据缺失、漂移或端口冲突均不得判断为关闭。
+# 仅依据面板 setting/all 返回的布尔字段 subEnable 判断订阅服务开关，不访问 /proc，也无需提权。
 - name: 初始化订阅检测阶段与诊断状态
   no_log: true
   ansible.builtin.set_fact:
     _xui_stage: 初始化订阅检测
     _xui_diag: ''
 
-- name: 独立检测订阅状态
+- name: 独立检测订阅服务开关
   no_log: true
   diff: false
   block:
+    # 校验面板 API 参数并请求 server/status 确认面板版本受支持。
     - name: 校验面板连接并查询状态
       ansible.builtin.import_role:
         name: xui_api
         public: true
-    - name: 首次读取订阅设置
-      ansible.builtin.import_tasks: settings.yml
+
+    # 只读请求一次 setting/all，获取面板“启用订阅服务”开关。
+    - name: 读取面板订阅设置
+      ansible.builtin.import_role:
+        name: xui_api
+        tasks_from: request
       vars:
-        _xui_round: 首次
-    - name: 标记记录订阅设置与预期端口阶段
+        _endpoint: setting/all
+
+    - name: 标记订阅开关校验阶段
       ansible.builtin.set_fact:
-        _xui_stage: 记录订阅设置与预期监听端口
+        _xui_stage: 校验面板订阅开关（setting/all）
         _xui_diag: ''
-    - name: 记录订阅设置和预期监听端口
-      ansible.builtin.set_fact:
-        _initial: "{{ [_xui_panel, _xui_enabled, _xui_web, _xui_sub, _xui_sub_configured] }}"
-        _xui_expected: "{{ ([_xui_web] + ([_xui_sub] if _xui_enabled else [])) | sort }}"
-    - name: 首次核对监听端口
-      ansible.builtin.import_tasks: sample.yml
-      vars:
-        _xui_round: 首次
-    - name: 再次核对监听端口
-      ansible.builtin.import_tasks: sample.yml
-      vars:
-        _xui_round: 再次
-    - name: 再次读取订阅设置
-      ansible.builtin.import_tasks: settings.yml
-      vars:
-        _xui_round: 再次
-    - name: 标记两次采样一致性核对阶段
-      ansible.builtin.set_fact:
-        _xui_stage: 核对两次采样一致性
-        _xui_diag: ''
-    - name: 诊断两次检测的一致性
+
+    # 仅校验 obj 为对象且 subEnable 为布尔值，不以端口作为判断条件。
+    - name: 诊断订阅开关字段
       ansible.builtin.set_fact:
         _xui_diag: >-
-          {%- if _initial[0] != _xui_panel -%}
-          两次采样期间面板主进程（MainPID）发生变化（可能发生重启或切换），请稍后重试
-          {%- elif _initial != [_xui_panel, _xui_enabled, _xui_web, _xui_sub, _xui_sub_configured] -%}
-          两次采样期间订阅开关或端口设置发生漂移（并发修改配置），请暂停配置变更后重试
+          {%- set settings = _response.json.obj | default(none) -%}
+          {%- if settings is not mapping -%}
+          setting/all 返回的 obj 不是对象，无法解析订阅设置
+          {%- elif 'subEnable' not in settings or settings.subEnable is not boolean -%}
+          setting/all 缺少布尔型 subEnable 字段，无法解析订阅开关
           {%- else -%}
           {{ '' }}
           {%- endif -%}
-    - name: 确认两次检测的面板进程和订阅设置一致
+
+    - name: 校验订阅开关字段
       ansible.builtin.assert:
-        fail_msg: "{{ _xui_diag | default('两次检测的面板进程或订阅设置不一致', true) }}"
+        fail_msg: "{{ _xui_diag | default('setting/all 缺少布尔型 subEnable 字段，无法解析订阅开关', true) }}"
         that: _xui_diag | default('', true) == ''
+
+    - name: 标记订阅结果提取阶段
+      ansible.builtin.set_fact:
+        _xui_stage: 提取订阅开关状态
+        _xui_diag: ''
+
+    # 仅在 subPort 为 1-65535 的非布尔整数时保留数字用于展示，避免输出异常或敏感内容。
+    - name: 提取订阅开关与可选订阅端口
+      ansible.builtin.set_fact:
+        _xui_sub_enabled: "{{ _response.json.obj.subEnable }}"
+        _xui_sub_port: "{{ (_response.json.obj.subPort | int) if (('subPort' in _response.json.obj) and (_response.json.obj.subPort is not boolean) and (_response.json.obj.subPort is integer) and (0 < _response.json.obj.subPort <= 65535)) else 0 }}"
   rescue:
     - name: 整理脱敏失败阶段与兜底诊断信息
       ansible.builtin.set_fact:
@@ -82,17 +83,17 @@
           {%- elif not res_ok and not task_ok -%}
           当前节点未记录具体任务失败信息（可能被同批其他节点触发中断，请确认剧本未启用 any_errors_fatal）
           {%- elif err is search('(?i)sudo|become|escalation|privilege|permission denied|missing.*password|incorrect.*password') -%}
-          远端提权或权限失败，请核对 sudo 授权，需要密码时请使用 -b -K
+          远端提权或权限失败；订阅检测无需提权，请去掉 -b/-K 或核对 sudo 授权
           {%- elif err is search('(?i)is undefined|undefined variable|finalization of task args|templating|jinja') -%}
           变量未定义或模板解析失败，请核对主机变量、Vault 解密状态及参数类型
           {%- elif err is search('(?i)python|interpreter|no module named') -%}
           目标节点 Python 解释器或运行环境异常，请核对节点 Python 3 安装与 ansible_python_interpreter 设置
           {%- elif err is search('(?i)no such file|not found|executable') -%}
-          节点缺少所需命令或路径不可访问，请核对标准安装路径 /usr/local/x-ui、/proc 及基础工具
+          节点缺少所需命令或路径不可访问，请核对节点基础环境与 xui_api_ca_path 路径
           {%- elif err is search('(?i)timed out|timeout|connection refused|unreachable|broken pipe|connection reset') -%}
           节点连接或网络通信异常，请核对 SSH 连接、代理、防火墙与超时设置
           {%- else -%}
-          该步骤执行异常，请检查 API、面板版本、节点提权（-b/-K）、订阅设置及端口监听状态
+          该步骤执行异常，请检查 API 连接、面板版本及订阅设置接口
           {%- endif -%}
       no_log: true
 
@@ -103,4 +104,4 @@
 
 - name: 显示订阅检测结果
   ansible.builtin.debug:
-    msg: "{{ '订阅已开启，面板正在监听订阅端口' if _xui_enabled else ('订阅已关闭，订阅端口无监听' if _xui_sub_configured else '订阅已关闭，订阅端口无监听（未配置独立订阅端口）') }}"
+    msg: "{{ ('订阅服务已开启' if _xui_sub_enabled else '订阅服务已关闭') ~ (('（订阅端口：' ~ (_xui_sub_port | int) ~ '）') if (_xui_sub_port | int > 0) else '') }}"

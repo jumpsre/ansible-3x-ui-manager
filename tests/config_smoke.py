@@ -195,16 +195,21 @@ print(20 if sys.argv[1] == "show" else "active")
     exported, = (base / "private").glob("export-*")
     assert exported.stat().st_mode & 0o777 == 0o600
     assert json.loads(exported.read_text())["runtime"]["test"] == original["test"]
+    events.clear()
     output = run("subscription", check=True)
     assert "TASK [xui_subscription : 显示订阅检测结果]" in output
-    assert "订阅已开启，面板正在监听订阅端口" in output
+    assert "订阅服务已开启（订阅端口：2096）" in output
+    assert events == ["server/status", "setting/all"]
     settings["subEnable"] = False
+    events.clear()
+    # 即使伪 /proc 中仍保留 2096 监听，订阅检测仅依据 subEnable 开关，不受端口监听影响。
+    assert "订阅服务已关闭（订阅端口：2096）" in run("subscription")
+    assert events == ["server/status", "setting/all"]
+    settings["subEnable"] = "false"
     sub_fail = run("subscription", ok=False)
     assert "无法判断订阅状态" in sub_fail
-    assert "面板配置显示订阅已关闭（subEnable=false），但面板进程仍在监听订阅端口" in sub_fail
-    ports((2053, 12))
-    assert "订阅已关闭，订阅端口无监听" in run("subscription")
-    assert set(events) == {"server/status", "setting/all"}
+    assert "setting/all 缺少布尔型 subEnable 字段" in sub_fail
+    settings["subEnable"] = False
     for mode, expected_diag in (
         ("deny", "返回 HTTP 401（认证失败）"),
         ("redirect", "返回重定向（HTTP 302"),
