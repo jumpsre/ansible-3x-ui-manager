@@ -267,5 +267,100 @@ print(20 if sys.argv[1] == "show" else "active")
         assert "缺少面板 API 连接变量" in status_multi and "核心状态" in status_multi
     finally:
         inventory.write_text(valid)
+
+    # ipv4_check 只读合规检查回归：双版本绿灯、各类不合规红灯、同批隔离、不写接口/不备份与异常兜底。
+    before_private = sorted(p.name for p in (base / "private").iterdir())
+    runtime_ok_312 = dict(updated, inbounds=[{"tag": SECRET}])
+    runtime.write_text(json.dumps(runtime_ok_312))
+    for check_flag in (False, True):
+        events.clear()
+        chk_ok = run("ipv4_check", check=check_flag)
+        assert "ok: [one]" in chk_ok and "出站规则已强制使用 IPv4" in chk_ok and "FAILED!" not in chk_ok
+        assert events == ["server/status"]
+    events.clear()
+    chk_batch_ok = run("ipv4_check", both=True)
+    assert "ok: [one]" in chk_batch_ok and "ok: [two]" in chk_batch_ok and "FAILED!" not in chk_batch_ok
+    assert events == ["server/status", "server/status"]
+
+    bad_no_force = json.loads(json.dumps(runtime_ok_312))
+    bad_no_force["outbounds"][0]["streamSettings"]["sockopt"].pop("domainStrategy")
+    bad_no_guard = json.loads(json.dumps(runtime_ok_312))
+    bad_no_guard["outbounds"][0]["settings"]["finalRules"].pop(0)
+    bad_old_field = json.loads(json.dumps(runtime_ok_312))
+    bad_old_field["outbounds"][0]["settings"]["targetStrategy"] = "ForceIPv4"
+    bad_wireguard = json.loads(json.dumps(runtime_ok_312))
+    bad_wireguard["outbounds"].append({"protocol": "wireguard", "tag": SECRET})
+    bad_no_direct = {"outbounds": [{"protocol": "blackhole", "tag": SECRET}], "inbounds": [{"tag": SECRET}]}
+
+    for cfg, expected_reason in (
+        (bad_no_force, "缺少 ForceIPv4"),
+        (bad_no_guard, "缺少首条 ::/0 拦截规则"),
+        (bad_old_field, "存在冲突的旧策略字段"),
+        (bad_wireguard, "存在不支持的出站策略"),
+        (bad_no_direct, "缺少显式直连出口"),
+    ):
+        runtime.write_text(json.dumps(cfg))
+        events.clear()
+        bad_out = run("ipv4_check", ok=False)
+        assert "fatal: [one]: FAILED!" in bad_out
+        assert "出站规则未强制使用 IPv4" in bad_out and expected_reason in bad_out
+        assert "读取、校验或备份失败" not in bad_out
+        assert events == ["server/status"]
+
+    runtime.write_text(json.dumps(bad_no_force))
+    events.clear()
+    bad_batch = run("ipv4_check", ok=False, both=True)
+    assert "fatal: [one]: FAILED!" in bad_batch and "fatal: [two]: FAILED!" in bad_batch
+    assert bad_batch.count("出站规则未强制使用 IPv4") >= 2
+
+    version, core = "3.4.2", "26.6.27"
+    script(base / "x-ui", 'print("3.4.2")')
+    runtime.write_text(json.dumps(runtime_ok_312))
+    events.clear()
+    v342_missing_ts = run("ipv4_check", ok=False, XRAY=core)
+    assert "26.6.27 核心缺少 targetStrategy=ForceIPv4" in v342_missing_ts
+    assert "读取、校验或备份失败" not in v342_missing_ts
+
+    runtime_ok_342 = json.loads(json.dumps(runtime_ok_312))
+    for out in runtime_ok_342["outbounds"][:2]:
+        out["settings"]["targetStrategy"] = "ForceIPv4"
+    runtime.write_text(json.dumps(runtime_ok_342))
+    events.clear()
+    v342_ok = run("ipv4_check", XRAY=core)
+    assert "ok: [one]" in v342_ok and "出站规则已强制使用 IPv4" in v342_ok
+    assert events == ["server/status"]
+
+    version = "3.12.0"
+    script(base / "x-ui", 'print("3.12.0")')
+    runtime.write_text(json.dumps(runtime_ok_312))
+    events.clear()
+    bad_ver = run("ipv4_check", ok=False, XRAY="26.6.27")
+    assert "读取、校验或备份失败" in bad_ver and "出站规则未强制使用 IPv4" not in bad_ver
+
+    core = "26.11.9"
+    mode = "deny"
+    events.clear()
+    api_err = run("ipv4_check", ok=False)
+    assert "读取、校验或备份失败" in api_err and "返回 HTTP 401" in api_err
+    assert "出站规则未强制使用 IPv4" not in api_err
+    mode = ""
+
+    if os.geteuid() != 0:
+        runtime.chmod(0o000)
+        try:
+            perm_err = run("ipv4_check", ok=False)
+            assert "读取、校验或备份失败" in perm_err and "出站规则未强制使用 IPv4" not in perm_err
+        finally:
+            runtime.chmod(0o600)
+
+    try:
+        inventory.write_text(json.dumps(multi_inv))
+        chk_mixed = run("ipv4_check", ok=False, both=True)
+        assert "ok: [one]" in chk_mixed and "出站规则已强制使用 IPv4" in chk_mixed
+        assert "缺少面板 API 连接变量" in chk_mixed
+    finally:
+        inventory.write_text(valid)
+
+    assert sorted(p.name for p in (base / "private").iterdir()) == before_private
     panel.shutdown()
     print("PASS API")

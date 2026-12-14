@@ -1,0 +1,75 @@
+---
+- name: 标记 IPv4 版本组合校验阶段
+  ansible.builtin.set_fact:
+    _xui_stage: 核对面板与核心版本组合
+    _xui_diag: ''
+
+# 仅支持官方发布的版本组合；不匹配时交由外层 rescue 报出受控运行异常。
+- name: 核对面板与核心的版本组合
+  ansible.builtin.assert:
+    fail_msg: "面板与核心的版本组合不受支持"
+    that: _core_version == {'3.4.2':'26.6.27', '3.12.0':'26.11.9'}[_panel_version]
+
+- name: 标记 IPv4 出站策略检查阶段
+  ansible.builtin.set_fact:
+    _xui_stage: 检查出站 IPv4 策略
+    _xui_diag: ''
+
+# 嵌套 block/rescue 复用 policy.yml 校验与候选生成逻辑：
+# 策略不支持属于“检测到未强制 IPv4（不合规）”，不落入外层异常兜底，也不阻断同批其它节点。
+- name: 复用出口策略校验并生成合规判定
+  block:
+    - name: 校验出口策略并构建目标 IPv4 配置
+      ansible.builtin.import_tasks: policy.yml
+      vars:
+        _xui_source: "{{ _xui_runtime }}"
+
+    - name: 标记出口策略结构校验通过
+      ansible.builtin.set_fact:
+        _xui_ipv4_policy_ok: true
+        _xui_ipv4_policy_reason: ''
+  rescue:
+    - name: 记录不支持的出口策略原因
+      ansible.builtin.set_fact:
+        _xui_ipv4_policy_ok: false
+        _xui_ipv4_policy_reason: >-
+          {{ '缺少显式直连出口（freedom/direct）或存在异常 outbounds 字段'
+             if ('确认配置中显式定义了直连出口' in (ansible_failed_task.name | default('', true)))
+             else '存在不支持的出站策略、协议或冲突字段' }}
+
+- name: 汇总 IPv4 强制检查结果与脱敏原因
+  ansible.builtin.set_fact:
+    _xui_ipv4_compliant: "{{ (_xui_ipv4_policy_ok | bool) and (_xui_candidate == _xui_runtime) }}"
+    _xui_ipv4_result: >-
+      {%- if not (_xui_ipv4_policy_ok | bool) -%}
+      出站规则未强制使用 IPv4：{{ _xui_ipv4_policy_reason }}
+      {%- elif _xui_candidate == _xui_runtime -%}
+      {%- set ns = namespace(direct=0) -%}
+      {%- for out in _xui_runtime.outbounds if (out.protocol | lower in ['freedom', 'direct']) -%}
+      {%- set ns.direct = ns.direct + 1 -%}
+      {%- endfor -%}
+      出站规则已强制使用 IPv4（直连出站：{{ ns.direct }}，已配置 ForceIPv4 及首条 ::/0 拦截，核心版本：{{ _core_version }}）
+      {%- else -%}
+      {%- set ns = namespace(reasons=[]) -%}
+      {%- for out in _xui_runtime.outbounds if (out.protocol | lower in ['freedom', 'direct']) -%}
+        {%- set settings = out.settings | default({}, true) -%}
+        {%- set stream = out.streamSettings | default({}, true) -%}
+        {%- set sock = stream.sockopt | default({}, true) -%}
+        {%- if sock.get('domainStrategy') != 'ForceIPv4' and '缺少 ForceIPv4（sockopt.domainStrategy）' not in ns.reasons -%}
+          {%- set ns.reasons = ns.reasons + ['缺少 ForceIPv4（sockopt.domainStrategy）'] -%}
+        {%- endif -%}
+        {%- if _core_version == '26.6.27' and settings.get('targetStrategy') != 'ForceIPv4' and '26.6.27 核心缺少 targetStrategy=ForceIPv4' not in ns.reasons -%}
+          {%- set ns.reasons = ns.reasons + ['26.6.27 核心缺少 targetStrategy=ForceIPv4'] -%}
+        {%- endif -%}
+        {%- if ('targetStrategy' in out or 'domainStrategy' in settings or (_core_version != '26.6.27' and 'targetStrategy' in settings)) and '存在冲突的旧策略字段（targetStrategy/domainStrategy）' not in ns.reasons -%}
+          {%- set ns.reasons = ns.reasons + ['存在冲突的旧策略字段（targetStrategy/domainStrategy）'] -%}
+        {%- endif -%}
+        {%- if (settings.get('finalRules') | default([], true))[:1] != [_xui_guard] and '缺少首条 ::/0 拦截规则' not in ns.reasons -%}
+          {%- set ns.reasons = ns.reasons + ['缺少首条 ::/0 拦截规则'] -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {%- if ns.reasons | length == 0 -%}
+        {%- set ns.reasons = ['出站配置与严格 IPv4 规范不一致'] -%}
+      {%- endif -%}
+      出站规则未强制使用 IPv4：{{ ns.reasons | join('；') }}
+      {%- endif -%}

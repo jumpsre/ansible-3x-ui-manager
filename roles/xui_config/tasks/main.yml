@@ -37,6 +37,14 @@
     - name: 检查运行配置
       ansible.builtin.include_tasks: inspect.yml
       when: xui_operation != 'status'
+    - name: 标记 IPv4 只读合规检查阶段
+      ansible.builtin.set_fact:
+        _xui_stage: 检查 IPv4 出站策略
+        _xui_diag: ''
+      when: xui_operation == 'ipv4_check'
+    - name: 检查 IPv4 出站合规性
+      ansible.builtin.include_tasks: ipv4_check.yml
+      when: xui_operation == 'ipv4_check'
     - name: 标记 IPv4 变更计划阶段
       ansible.builtin.set_fact:
         _xui_stage: 制定 IPv4 变更计划
@@ -100,8 +108,16 @@
 - name: 显示检查结果或变更计划
   ansible.builtin.debug:
     msg: "{{ _xui_summary }}"
-  when: xui_operation != 'subscription'
+  when: xui_operation not in ['subscription', 'ipv4_check']
   changed_when: ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+
+# 位于 block/rescue 之外，避免落入异常兜底，也不阻断同批其它节点检测。
+# 合规时以 debug 正常绿色 ok 输出，不合规时通过 failed_when 触发 Ansible 原生红色 FAILED!。
+- name: 显示 IPv4 强制检查结果
+  ansible.builtin.debug:
+    msg: "{{ _xui_ipv4_result }}"
+  when: xui_operation == 'ipv4_check'
+  failed_when: not (_xui_ipv4_compliant | bool)
 
 - name: 显示节点上的文件路径
   ansible.builtin.debug:
