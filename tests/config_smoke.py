@@ -378,7 +378,13 @@ print(20 if sys.argv[1] == "show" else "active")
     assert sorted(p.name for p in (base / "private").iterdir()) == before_private
 
     # xui_ipv4_fix 参数校验：非法布尔值拦截、非 ipv4_check 操作传 true 拦截、显式 false 保持只读红灯。
-    for bad_fix in ("xui_ipv4_fix=yes_please", "xui_ipv4_fix=1", '{"xui_ipv4_fix": 123}'):
+    for bad_fix in (
+        "xui_ipv4_fix=yes_please",
+        "xui_ipv4_fix=1",
+        '{"xui_ipv4_fix": 123}',
+        '{"xui_ipv4_fix": " true "}',
+        '{"xui_ipv4_fix": " false "}',
+    ):
         events.clear()
         bad_fix_out = run("ipv4_check", ok=False, check=True, extra=[bad_fix])
         assert "xui_ipv4_fix 必须是布尔值" in bad_fix_out

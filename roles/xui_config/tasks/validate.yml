@@ -7,5 +7,5 @@
       - xui_operation in ['status', 'inspect', 'export', 'ipv4', 'ipv4_check', 'subscription']
       - xui_service is string
       - xui_service is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')
-      - xui_ipv4_fix is boolean or (xui_ipv4_fix is string and (xui_ipv4_fix | trim | lower) in ['true', 'false'])
+      - xui_ipv4_fix is boolean or (xui_ipv4_fix is string and (xui_ipv4_fix | lower) in ['true', 'false'])
       - xui_operation == 'ipv4_check' or not (xui_ipv4_fix | bool)

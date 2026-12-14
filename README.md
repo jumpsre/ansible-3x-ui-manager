@@ -317,7 +317,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 - **已设置 ForceIPv4（绿色）**：以正常绿色 `ok:` 输出“出站规则已设置 ForceIPv4”及脱敏摘要（直连出站数量、命中策略字段、是否含首条 `::/0` 拦截）；同批全部达标时剧本返回退出码 `0`。
 - **未设置 ForceIPv4（红色）**：缺少显式 `freedom`/`direct` 出站，或任一直连出站未设置 `ForceIPv4`、策略为其它值（如 `AsIs`/`UseIPv4`）或存在非 `ForceIPv4` 冲突字段时，以 Ansible 原生红色 `FAILED!` 输出“出站规则未设置 ForceIPv4：<脱敏中文原因>”，不落入异常兜底，也不阻断同批其它节点输出。
 - **检测过程异常**：API 不可达、权限不足读取 `/proc` 或 `bin/config.json`、核心未运行或 `xui_api` 面板版本校验未通过等情况，走 `block/rescue` 输出“读取、校验或备份失败（<阶段>）：<脱敏诊断>”，明确区分检测异常与策略未达标。
-- **可选自动修复未开启节点（`xui_ipv4_fix=true`）**：`xui_ipv4_fix` 默认为 `false`（严格校验为布尔值 `true`/`false`，且仅允许在 `xui_operation=ipv4_check` 下设为 `true`，其它操作下传 `true` 会直接拦截报错）。开启后需要读取 `/proc`、写节点 `/var/lib/xui-private/backup-*.json` 与调用面板接口，非 `root` 用户请按需保留 `-b` 或 `-b -K` 提权，剧本以 `serial: 1` 逐台执行：
+- **可选自动修复未开启节点（`xui_ipv4_fix=true`）**：`xui_ipv4_fix` 默认为 `false`（严格校验为布尔值 `true`/`false` 或不含首尾空格的字符串 `'true'`/`'false'`，且仅允许在 `xui_operation=ipv4_check` 下设为 `true`，其它操作下传 `true` 会直接拦截报错）。开启后需要读取 `/proc`、写节点 `/var/lib/xui-private/backup-*.json` 与调用面板接口，非 `root` 用户请按需保留 `-b` 或 `-b -K` 提权，剧本以 `serial: 1` 逐台执行：
   - **已开启 `ForceIPv4` 的节点**：直接跳过修改，不调用 `POST xray/`、不生成节点备份，输出绿色 `ok:`（`changed=false`，提示无需修改）。
   - **未开启 `ForceIPv4` 的节点（`--check` 预演）**：复用 `plan.yml` 校验官方版本配对（`3.4.2`/`26.6.27` 或 `3.12.0`/`26.11.9`）、策略安全性与核心 `run -test` 并预测变更，输出 `changed:` 计划结果，不写备份、不调用写接口。
   - **未开启 `ForceIPv4` 的节点（正式执行）**：完整复用安全修改链路（版本配对校验 -> `policy.yml` -> `plan.yml` -> `/var/lib/xui-private/backup-*.json` 备份 -> `apply.yml` 更新 `xraySetting` 并回读复核，失败时走条件恢复并停止后续批次）；成功后以黄色 `changed:` 输出“已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核”及节点备份路径（不输出配置正文、URL 或令牌）。
