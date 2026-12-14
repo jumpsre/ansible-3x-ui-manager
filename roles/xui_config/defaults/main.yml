@@ -1,3 +1,4 @@
 ---
 xui_service: x-ui
 xui_operation: inspect
+xui_ipv4_fix: false

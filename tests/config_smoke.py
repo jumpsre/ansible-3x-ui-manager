@@ -35,10 +35,12 @@ def script(path, text):
     path.chmod(0o700)
 
 
-def run(op="inspect", ok=True, check=False, both=False, play="config.yml", **opts):
+def run(op="inspect", ok=True, check=False, both=False, play="config.yml", extra=None, **opts):
     args = ["ansible-playbook", "-i", "local.yml", play, "--diff", "-vvv"]
     if op:
         args += ["-e", "xui_operation=" + op]
+    for item in (extra or ()):
+        args += ["-e", item]
     if check:
         args.append("--check")
     if not both:
@@ -374,5 +376,108 @@ print(20 if sys.argv[1] == "show" else "active")
         inventory.write_text(valid)
 
     assert sorted(p.name for p in (base / "private").iterdir()) == before_private
+
+    # xui_ipv4_fix 参数校验：非法布尔值拦截、非 ipv4_check 操作传 true 拦截、显式 false 保持只读红灯。
+    for bad_fix in ("xui_ipv4_fix=yes_please", "xui_ipv4_fix=1", '{"xui_ipv4_fix": 123}'):
+        events.clear()
+        bad_fix_out = run("ipv4_check", ok=False, check=True, extra=[bad_fix])
+        assert "xui_ipv4_fix 必须是布尔值" in bad_fix_out
+        assert not events
+    for other_op in ("status", "inspect", "export", "ipv4", "subscription"):
+        events.clear()
+        bad_op_out = run(other_op, ok=False, check=True, extra=["xui_ipv4_fix=true"])
+        assert "xui_ipv4_fix 必须是布尔值" in bad_op_out
+        assert not events
+
+    runtime.write_text(json.dumps(bad_unset))
+    events.clear()
+    explicit_false_out = run("ipv4_check", ok=False, extra=["xui_ipv4_fix=false"])
+    assert "fatal: [one]: FAILED!" in explicit_false_out
+    assert "出站规则未设置 ForceIPv4" in explicit_false_out
+    assert events == ["server/status"]
+    assert sorted(p.name for p in (base / "private").iterdir()) == before_private
+
+    # xui_ipv4_fix=true 配合 --check：未开启节点只预测计划（changed=true），不备份不写接口；已合规节点 ok 跳过。
+    runtime.write_text(json.dumps(original))
+    events.clear()
+    fix_check_out = run("ipv4_check", check=True, extra=["xui_ipv4_fix=true"])
+    assert "changed: [one]" in fix_check_out
+    assert "备份并由面板应用" in fix_check_out
+    assert "FAILED!" not in fix_check_out
+    assert events == ["server/status"]
+    assert sorted(p.name for p in (base / "private").iterdir()) == before_private
+
+    runtime.write_text(json.dumps(runtime_ok_settings_ds))
+    events.clear()
+    fix_check_ok = run("ipv4_check", check=True, extra=["xui_ipv4_fix=true"])
+    assert "ok: [one]" in fix_check_ok
+    assert "无需修改" in fix_check_ok
+    assert "changed:" not in fix_check_ok
+    assert events == ["server/status"]
+
+    # xui_ipv4_fix=true 正式执行：已通过 settings.domainStrategy=ForceIPv4 合规的节点跳过，不做备份、不调 POST xray/。
+    events.clear()
+    fix_skip_ok = run("ipv4_check", extra=['{"xui_ipv4_fix": true}'])
+    assert "ok: [one]" in fix_skip_ok
+    assert "出站规则已设置 ForceIPv4" in fix_skip_ok and "无需修改" in fix_skip_ok
+    assert "xray/" not in events and "xray/update" not in events
+    assert sorted(p.name for p in (base / "private").iterdir()) == before_private
+
+    # 混合批量（3.12.0）：one 未开启被修复并生成 1 份备份，two 随后检测到已合规自动跳过（不再备份或写接口）。
+    saved = original
+    runtime.write_text(json.dumps(dict(original, inbounds=[{"tag": SECRET}])))
+    events.clear()
+    fix_batch_312 = run("ipv4_check", both=True, extra=["xui_ipv4_fix=true"])
+    assert "changed: [one]" in fix_batch_312
+    assert "已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核" in fix_batch_312
+    assert "ok: [two]" in fix_batch_312 and "无需修改" in fix_batch_312
+    assert "FAILED!" not in fix_batch_312
+    assert saved == updated
+    assert events.count("xray/update") == 1
+    assert events.count("xray/") == 3
+    after_312_private = sorted(p.name for p in (base / "private").iterdir())
+    new_backups_312 = [n for n in after_312_private if n not in before_private]
+    assert len(new_backups_312) == 1
+    assert json.loads((base / "private" / new_backups_312[0]).read_text()) == dict(
+        original=original, applied=updated, outboundTestUrl=url
+    )
+
+    # 3.4.2 + 26.6.27：未开启节点修复并设置 targetStrategy=ForceIPv4，已合规节点跳过。
+    version, core, mode, saved = "3.4.2", "26.6.27", "", original
+    script(base / "x-ui", 'print("3.4.2")')
+    runtime.write_text(json.dumps(dict(original, inbounds=[{"tag": SECRET}])))
+    events.clear()
+    fix_342 = run("ipv4_check", extra=["xui_ipv4_fix=true"], XRAY=core)
+    assert "changed: [one]" in fix_342
+    assert "已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核" in fix_342
+    assert saved["outbounds"][0]["settings"]["targetStrategy"] == "ForceIPv4"
+    assert events.count("xray/update") == 1
+    after_342_private = sorted(p.name for p in (base / "private").iterdir())
+    assert len([n for n in after_342_private if n not in after_312_private]) == 1
+
+    runtime.write_text(json.dumps(runtime_ok_settings_ds))
+    events.clear()
+    fix_342_skip = run("ipv4_check", extra=["xui_ipv4_fix=true"], XRAY=core)
+    assert "ok: [one]" in fix_342_skip and "无需修改" in fix_342_skip
+    assert "xray/" not in events and "xray/update" not in events
+    assert sorted(p.name for p in (base / "private").iterdir()) == after_342_private
+
+    # 不支持的版本组合与写失败条件恢复停批（serial: 1 阻断后续节点 two）。
+    version, core, mode = "3.12.0", "26.6.27", ""
+    script(base / "x-ui", 'print("3.12.0")')
+    runtime.write_text(json.dumps(original))
+    events.clear()
+    bad_ver_fix = run("ipv4_check", ok=False, both=True, extra=["xui_ipv4_fix=true"], XRAY=core)
+    assert "面板与核心的版本组合不受支持" in bad_ver_fix
+    assert events == ["server/status"]
+    assert sorted(p.name for p in (base / "private").iterdir()) == after_342_private
+
+    version, core, mode, saved = "3.12.0", "26.11.9", "partial", original
+    runtime.write_text(json.dumps(original))
+    events.clear()
+    partial_fix = run("ipv4_check", ok=False, both=True, extra=["xui_ipv4_fix=true"])
+    assert saved == original and "已回滚" in partial_fix
+    assert events.count("xray/update") == 2 and events.count("server/status") == 3
+
     panel.shutdown()
     print("PASS API")

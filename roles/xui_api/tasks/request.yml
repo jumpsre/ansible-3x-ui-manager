@@ -19,7 +19,10 @@
       ansible.builtin.set_fact:
         _xui_diag: >-
           {{ '' if (_endpoint in ['server/status', 'setting/all'] or
-             (not ansible_check_mode and (xui_operation | default('')) == 'ipv4' and _endpoint in ['xray/', 'xray/update']))
+             (not ansible_check_mode and
+              ((xui_operation | default('')) == 'ipv4' or
+               ((xui_operation | default('')) == 'ipv4_check' and (xui_ipv4_fix | default(false) | bool))) and
+              _endpoint in ['xray/', 'xray/update']))
              else '当前操作不允许访问面板接口' }}
 
     - name: 校验当前操作的接口访问权限

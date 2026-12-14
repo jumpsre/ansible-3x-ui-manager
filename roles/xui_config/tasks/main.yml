@@ -45,22 +45,25 @@
     - name: 检查 IPv4 出站合规性
       ansible.builtin.include_tasks: ipv4_check.yml
       when: xui_operation == 'ipv4_check'
+    - name: 判断是否进入 IPv4 变更计划阶段
+      ansible.builtin.set_fact:
+        _xui_ipv4_plan: "{{ xui_operation == 'ipv4' or (xui_operation == 'ipv4_check' and (xui_ipv4_fix | bool) and not (_xui_ipv4_compliant | default(false) | bool)) }}"
     - name: 标记 IPv4 变更计划阶段
       ansible.builtin.set_fact:
         _xui_stage: 制定 IPv4 变更计划
         _xui_diag: ''
-      when: xui_operation == 'ipv4'
+      when: _xui_ipv4_plan | bool
     - name: 制定 IPv4 变更计划
       ansible.builtin.include_tasks: plan.yml
-      when: xui_operation == 'ipv4'
+      when: _xui_ipv4_plan | bool
     - name: 标记导出或备份保存阶段
       ansible.builtin.set_fact:
         _xui_stage: 保存导出文件或备份
         _xui_diag: ''
-      when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+      when: not ansible_check_mode and (xui_operation == 'export' or ((_xui_ipv4_plan | bool) and _xui_needed))
     - name: 保存导出文件或备份
       ansible.builtin.include_tasks: save.yml
-      when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+      when: not ansible_check_mode and (xui_operation == 'export' or ((_xui_ipv4_plan | bool) and _xui_needed))
   rescue:
     - name: 整理脱敏配置失败阶段与兜底诊断
       ansible.builtin.set_fact:
@@ -107,24 +110,34 @@
 
 - name: 显示检查结果或变更计划
   ansible.builtin.debug:
-    msg: "{{ _xui_summary }}"
-  when: xui_operation not in ['subscription', 'ipv4_check']
-  changed_when: ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+    msg: "{{ _xui_summary | combine({'检查': _xui_ipv4_result}) if xui_operation == 'ipv4_check' else _xui_summary }}"
+  when: xui_operation not in ['subscription', 'ipv4_check'] or (_xui_ipv4_plan | default(false) | bool)
+  changed_when: ansible_check_mode and (xui_operation == 'export' or ((_xui_ipv4_plan | default(false) | bool) and (_xui_needed | default(false))))
 
 # 位于 block/rescue 之外，避免落入异常兜底，也不阻断同批其它节点检测。
-# 合规时以 debug 正常绿色 ok 输出，不合规时通过 failed_when 触发 Ansible 原生红色 FAILED!。
+# 只读核查或已启用 ForceIPv4 时输出正常绿色 ok；只读核查不合规时触发 Ansible 原生红色 FAILED!。
 - name: 显示 IPv4 强制检查结果
   ansible.builtin.debug:
-    msg: "{{ _xui_ipv4_result }}"
-  when: xui_operation == 'ipv4_check'
+    msg: "{{ (_xui_ipv4_result ~ '，无需修改') if (xui_ipv4_fix | bool and (_xui_ipv4_compliant | bool)) else _xui_ipv4_result }}"
+  when: xui_operation == 'ipv4_check' and (not (xui_ipv4_fix | bool) or (_xui_ipv4_compliant | bool))
   failed_when: not (_xui_ipv4_compliant | bool)
 
 - name: 显示节点上的文件路径
   ansible.builtin.debug:
-    msg: "{{ '节点备份' if xui_operation == 'ipv4' else '节点文件' }} {{ _xui_saved.path }}"
-  when: not ansible_check_mode and (xui_operation == 'export' or (xui_operation == 'ipv4' and _xui_needed))
+    msg: "{{ '节点文件' if xui_operation == 'export' else '节点备份' }} {{ _xui_saved.path }}"
+  when: not ansible_check_mode and (xui_operation == 'export' or ((_xui_ipv4_plan | default(false) | bool) and (_xui_needed | default(false))))
   changed_when: xui_operation == 'export'
 
 - name: 应用 IPv4 变更并复核
   ansible.builtin.include_tasks: apply.yml
-  when: xui_operation == 'ipv4' and not ansible_check_mode and _xui_needed
+  when: not ansible_check_mode and (_xui_ipv4_plan | default(false) | bool) and (_xui_needed | default(false))
+
+- name: 显示 IPv4 自动修复结果
+  ansible.builtin.debug:
+    msg: "{{ ('已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核（节点备份：' ~ _xui_saved.path ~ '）') if (_xui_needed | default(false)) else '持久模板已为 ForceIPv4，无需修改' }}"
+  when:
+    - xui_operation == 'ipv4_check'
+    - xui_ipv4_fix | bool
+    - not (_xui_ipv4_compliant | bool)
+    - not ansible_check_mode
+  changed_when: _xui_needed | default(false)

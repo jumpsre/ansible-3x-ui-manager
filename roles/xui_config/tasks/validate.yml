@@ -1,9 +1,11 @@
 ---
-- name: 校验配置操作和服务名称
+- name: 校验配置操作、服务名称与 IPv4 修复开关
   ansible.builtin.assert:
-    fail_msg: "xui_operation 必须是 status、inspect、export、ipv4、ipv4_check 或 subscription，xui_service 应为有效的服务名，如 x-ui.service"
+    fail_msg: "xui_operation 必须是 status、inspect、export、ipv4、ipv4_check 或 subscription，xui_service 应为有效的服务名（如 x-ui.service），xui_ipv4_fix 必须是布尔值 true 或 false 且仅可在 xui_operation=ipv4_check 时启用"
     success_msg: 校验通过
     that:
       - xui_operation in ['status', 'inspect', 'export', 'ipv4', 'ipv4_check', 'subscription']
       - xui_service is string
       - xui_service is match('^[A-Za-z0-9_][A-Za-z0-9_@-]*(\.service)?\Z')
+      - xui_ipv4_fix is boolean or (xui_ipv4_fix is string and (xui_ipv4_fix | trim | lower) in ['true', 'false'])
+      - xui_operation == 'ipv4_check' or not (xui_ipv4_fix | bool)

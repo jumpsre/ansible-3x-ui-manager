@@ -282,6 +282,9 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=ipv4_check
 ansible-playbook -i inventory/local.yml config.yml --ask-vault-pass -b -K -e xui_operation=ipv4_check
+# 检查并仅修改未开启 ForceIPv4 的节点（先 --check 预演，确认后去掉 --check 正式执行；需要 sudo 密码时保留 -b -K）
+ansible-playbook -i inventory/local.yml config.yml --ask-vault-pass -b -K -e xui_operation=ipv4_check -e xui_ipv4_fix=true --check
+ansible-playbook -i inventory/local.yml config.yml --ask-vault-pass -b -K -e xui_operation=ipv4_check -e xui_ipv4_fix=true
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -e xui_operation=subscription
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=export
 ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass -b -K -e xui_operation=ipv4 --check
@@ -295,10 +298,10 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 | inspect（默认） | xui_config 结合状态与 SSH 读取的 bin/config.json，显示入站、出口、直连和策略计数 |
 | subscription | 独立的 xui_subscription 通过 API 校验连接后读取 POST setting/all 的 subEnable 开关（关闭输出绿色 ok，开启输出红色 FAILED! 告警），无需提权、不访问 /proc，也不要求运行中的核心 |
 | export | 仅在节点生成包含 runtime 的 export-*.json，--check 只预测 |
-| ipv4_check | 仅基于运行文件 bin/config.json 只读核对所有 `freedom`/`direct` 直连出站策略是否为 `ForceIPv4`（全部为 `ForceIPv4` 输出绿色 ok，缺失或非 `ForceIPv4`/被覆盖输出红色 FAILED!）；需按需加 -b -K 读取 /proc 与运行文件，不调用 xray/、不修改或备份，--check 行为一致 |
+| ipv4_check | 默认（`xui_ipv4_fix=false`）仅基于运行文件 bin/config.json 只读核对所有 `freedom`/`direct` 直连出站策略是否为 `ForceIPv4`（全部为 `ForceIPv4` 输出绿色 ok，缺失或非 `ForceIPv4`/被覆盖输出红色 FAILED!）；传 `-e xui_ipv4_fix=true` 时改为逐台（`serial: 1`）执行，已合规节点直接跳过修改且不写备份/不调 `xray/`，仅对未开启节点复用安全修改链路（`--check` 仅预演不写入） |
 | ipv4 | --check 仅根据运行文件预估，实际应用还需读取、复核并更新持久模板 |
 
-状态、检查、订阅和 IPv4 只读核查同批执行（`serial: '100%'`），个别失败或未达标不影响其他节点报告。导出与 IPv4 变更每批一台，失败停止后续批次。
+状态、检查、订阅和默认只读的 IPv4 核查（`xui_ipv4_fix=false`）同批执行（`serial: '100%'`），个别失败或未达标不影响其他节点报告。导出、IPv4 变更以及 `ipv4_check` 开启 `xui_ipv4_fix=true` 时每批一台，失败停止后续批次。
 
 **严格只读边界**。两个版本的 [POST xray/](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/controller/xray_setting.go) 都可能拆开嵌套模板并写回。[GET server/getConfigJson](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/server.go) 会[生成配置](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/xray.go)，调用 [AddTraffic](https://github.com/MHSanaei/3x-ui/blob/v3.4.2/internal/web/service/inbound_traffic.go)，可能续费、禁用用户或联动其他节点。因此上述只读操作、导出和全部预演均避开两条路径，无法导出持久模板。运行文件可能落后于热更新，不能用于还原模板或证明内存状态。v3.4.2 尤其需要注意这一点。
 
@@ -314,7 +317,11 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 - **已设置 ForceIPv4（绿色）**：以正常绿色 `ok:` 输出“出站规则已设置 ForceIPv4”及脱敏摘要（直连出站数量、命中策略字段、是否含首条 `::/0` 拦截）；同批全部达标时剧本返回退出码 `0`。
 - **未设置 ForceIPv4（红色）**：缺少显式 `freedom`/`direct` 出站，或任一直连出站未设置 `ForceIPv4`、策略为其它值（如 `AsIs`/`UseIPv4`）或存在非 `ForceIPv4` 冲突字段时，以 Ansible 原生红色 `FAILED!` 输出“出站规则未设置 ForceIPv4：<脱敏中文原因>”，不落入异常兜底，也不阻断同批其它节点输出。
 - **检测过程异常**：API 不可达、权限不足读取 `/proc` 或 `bin/config.json`、核心未运行或 `xui_api` 面板版本校验未通过等情况，走 `block/rescue` 输出“读取、校验或备份失败（<阶段>）：<脱敏诊断>”，明确区分检测异常与策略未达标。
-- **与 `ipv4`（含 `--check`）的区分**：`ipv4_check` 仅只读核对直连出站 `ForceIPv4` 策略并输出绿/红结果；`ipv4`（含 `--check`）则是严格直连 IPv4 改造方案（同时写入 `sockopt.domainStrategy`、26.6.27 `targetStrategy`、清理冲突旧字段、首条 `::/0` 拦截，并执行 `run -test` 与持久模板校验/应用）。`ipv4_check` 不执行核心 `run -test` 也不查询持久模板（`v3.4.2` 热更新后运行文件可能滞后于内存状态，如需实际应用仍以 `ipv4` 为准）。
+- **可选自动修复未开启节点（`xui_ipv4_fix=true`）**：`xui_ipv4_fix` 默认为 `false`（严格校验为布尔值 `true`/`false`，且仅允许在 `xui_operation=ipv4_check` 下设为 `true`，其它操作下传 `true` 会直接拦截报错）。开启后需要读取 `/proc`、写节点 `/var/lib/xui-private/backup-*.json` 与调用面板接口，非 `root` 用户请按需保留 `-b` 或 `-b -K` 提权，剧本以 `serial: 1` 逐台执行：
+  - **已开启 `ForceIPv4` 的节点**：直接跳过修改，不调用 `POST xray/`、不生成节点备份，输出绿色 `ok:`（`changed=false`，提示无需修改）。
+  - **未开启 `ForceIPv4` 的节点（`--check` 预演）**：复用 `plan.yml` 校验官方版本配对（`3.4.2`/`26.6.27` 或 `3.12.0`/`26.11.9`）、策略安全性与核心 `run -test` 并预测变更，输出 `changed:` 计划结果，不写备份、不调用写接口。
+  - **未开启 `ForceIPv4` 的节点（正式执行）**：完整复用安全修改链路（版本配对校验 -> `policy.yml` -> `plan.yml` -> `/var/lib/xui-private/backup-*.json` 备份 -> `apply.yml` 更新 `xraySetting` 并回读复核，失败时走条件恢复并停止后续批次）；成功后以黄色 `changed:` 输出“已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核”及节点备份路径（不输出配置正文、URL 或令牌）。
+- **与 `ipv4`（含 `--check`）的区分**：`ipv4_check`（默认 `xui_ipv4_fix=false`）仅只读核对直连出站 `ForceIPv4` 策略并输出绿/红结果；`ipv4_check -e xui_ipv4_fix=true` 仅对尚未开启 `ForceIPv4` 的节点按安全链路补齐（已通过 `settings.domainStrategy=ForceIPv4` 等方式合规的节点直接跳过，不做备份或写入）；而 `ipv4`（含 `--check`）则是全量严格直连 IPv4 改造方案（对所有选中节点统一写入 `sockopt.domainStrategy`、26.6.27 `targetStrategy`、清理冲突旧字段、首条 `::/0` 拦截，并执行 `run -test` 与持久模板校验/应用）。`ipv4_check` 默认不执行核心 `run -test` 也不查询持久模板（`v3.4.2` 热更新后运行文件可能滞后于内存状态，如需全量统一规范仍以 `ipv4` 为准）。
 
 ## 严格直连 IPv4
 
@@ -346,7 +353,7 @@ python tests/import_host_key.py
 
 - `tests/smoke.py`：使用本地连接与模拟 `systemctl`，验证 `manage.yml` 的参数预检、只读状态查询、启停预演与幂等、分批滚动重启、故障或超时停批及角色独立复用。
 - `tests/policy.py`：使用合成配置，验证 `xui_config` 出口策略转换、`ForceIPv4` / `targetStrategy` / `::/0` 拦截以及对不支持协议与字段的拒绝。
-- `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验、防注入与脱敏、拒绝重定向、订阅开关检测、IPv4 只读核查（双版本合规绿灯、各类不合规红灯、同批隔离与异常兜底）、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
+- `tests/config_smoke.py`：使用本地 HTTP 模拟面板、伪 `/proc` 进程证据、模拟 `systemctl` 与核心替身，验证 `config.yml` 的参数校验（含 `xui_ipv4_fix` 布尔与操作范围校验）、防注入与脱敏、拒绝重定向、订阅开关检测、IPv4 只读核查（双版本合规绿灯、各类不合规红灯、同批隔离与异常兜底）、`ipv4_check` 开启 `xui_ipv4_fix=true` 的 `--check` 预演、混合批量跳过合规节点并仅备份/修复未开启节点（覆盖 3.4.2 与 3.12.0）、不支持版本与写失败条件恢复停批、双版本（3.4.2 与 3.12.0）IPv4 幂等、并发漂移、部分保存、条件恢复及停批。
 - `tests/subscription_smoke.py`：使用本地 HTTP 与自签/私有 CA HTTPS 模拟面板（不依赖 `/proc` 或 `systemctl`，并设置访问陷阱断言不会调用），验证 `xui_subscription` / `xui_api` 对订阅开启原生红色 `FAILED!` 告警（不落入异常兜底）、关闭绿色 `ok:` 及纯关闭批量返回 0、混合开启/关闭/异常同批互不阻断（含可选 `subPort` 展示与忽略异常/缺失端口字段）、`subEnable` 缺失或非布尔报错、缺失或未解密变量、细化 TLS 证书校验失败分类（自签、私有 CA 链未信任、签发链不完整、IP/主机名不匹配、已过期、未生效、`xui_api_ca_path` 信任/缺失/无效 PEM）与脱敏、HTTP 401/403/404/302/HTML、版本校验、多节点失败/不可达隔离、模板与提权失败及分阶段脱敏中文诊断。
 - `tests/import_smoke.py`：使用隔离 `HOME`、临时清单与合成数据，验证 `import.yml` 的控制端密码文件校验、字段语法与路径规范化、原子创建、已有 `host_vars` 语义比对与严禁自动覆盖、脱敏报错分类以及 `import_ssh.yml` 连接参数隔离。
 - `tests/import_host_key.py`：使用临时主机密钥、通过标准输入输出通信的 `sshd`（不监听网络端口）与登录替身，验证真实 OpenSSH 握手与指纹登记、`ProxyJump` 跳板严格配置检查、SSH 登录分类诊断及已有空占位文件的保护。
