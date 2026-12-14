@@ -1,75 +1,91 @@
 ---
-- name: 标记 IPv4 版本组合校验阶段
-  ansible.builtin.set_fact:
-    _xui_stage: 核对面板与核心版本组合
-    _xui_diag: ''
-
-# 仅支持官方发布的版本组合；不匹配时交由外层 rescue 报出受控运行异常。
-- name: 核对面板与核心的版本组合
-  ansible.builtin.assert:
-    fail_msg: "面板与核心的版本组合不受支持"
-    that: _core_version == {'3.4.2':'26.6.27', '3.12.0':'26.11.9'}[_panel_version]
-
 - name: 标记 IPv4 出站策略检查阶段
   ansible.builtin.set_fact:
     _xui_stage: 检查出站 IPv4 策略
     _xui_diag: ''
 
-# 嵌套 block/rescue 复用 policy.yml 校验与候选生成逻辑：
-# 策略不支持属于“检测到未强制 IPv4（不合规）”，不落入外层异常兜底，也不阻断同批其它节点。
-- name: 复用出口策略校验并生成合规判定
-  block:
-    - name: 校验出口策略并构建目标 IPv4 配置
-      ansible.builtin.import_tasks: policy.yml
-      vars:
-        _xui_source: "{{ _xui_runtime }}"
-
-    - name: 标记出口策略结构校验通过
-      ansible.builtin.set_fact:
-        _xui_ipv4_policy_ok: true
-        _xui_ipv4_policy_reason: ''
-  rescue:
-    - name: 记录不支持的出口策略原因
-      ansible.builtin.set_fact:
-        _xui_ipv4_policy_ok: false
-        _xui_ipv4_policy_reason: >-
-          {{ '缺少显式直连出口（freedom/direct）或存在异常 outbounds 字段'
-             if ('确认配置中显式定义了直连出口' in (ansible_failed_task.name | default('', true)))
-             else '存在不支持的出站策略、协议或冲突字段' }}
-
-- name: 汇总 IPv4 强制检查结果与脱敏原因
+- name: 核对直连出站 ForceIPv4 策略并生成脱敏结果
   ansible.builtin.set_fact:
-    _xui_ipv4_compliant: "{{ (_xui_ipv4_policy_ok | bool) and (_xui_candidate == _xui_runtime) }}"
+    _xui_ipv4_compliant: >-
+      {%- set ns = namespace(direct=0, bad=0) -%}
+      {%- for out in _xui_runtime.outbounds if (out.protocol | lower in ['freedom', 'direct']) -%}
+        {%- set ns.direct = ns.direct + 1 -%}
+        {%- set settings = out.settings if (out.get('settings') is mapping) else {} -%}
+        {%- set stream = out.streamSettings if (out.get('streamSettings') is mapping) else {} -%}
+        {%- set sock = stream.sockopt if (stream.get('sockopt') is mapping) else {} -%}
+        {%- set fields = [
+          sock.get('domainStrategy'),
+          settings.get('domainStrategy'),
+          settings.get('targetStrategy'),
+          out.get('targetStrategy')
+        ] -%}
+        {%- set fns = namespace(has_force=false, has_other=false) -%}
+        {%- for fval in fields -%}
+          {%- if fval is string and fval | trim | length > 0 -%}
+            {%- if fval | trim == 'ForceIPv4' -%}
+              {%- set fns.has_force = true -%}
+            {%- else -%}
+              {%- set fns.has_other = true -%}
+            {%- endif -%}
+          {%- elif fval is not none and fval is not string -%}
+            {%- set fns.has_other = true -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- if (not fns.has_force) or fns.has_other -%}
+          {%- set ns.bad = ns.bad + 1 -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.direct > 0 and ns.bad == 0 }}
     _xui_ipv4_result: >-
-      {%- if not (_xui_ipv4_policy_ok | bool) -%}
-      出站规则未强制使用 IPv4：{{ _xui_ipv4_policy_reason }}
-      {%- elif _xui_candidate == _xui_runtime -%}
-      {%- set ns = namespace(direct=0) -%}
+      {%- set ns = namespace(direct=0, force_items=[], reasons=[], all_guard=true) -%}
       {%- for out in _xui_runtime.outbounds if (out.protocol | lower in ['freedom', 'direct']) -%}
-      {%- set ns.direct = ns.direct + 1 -%}
+        {%- set ns.direct = ns.direct + 1 -%}
+        {%- set settings = out.settings if (out.get('settings') is mapping) else {} -%}
+        {%- set stream = out.streamSettings if (out.get('streamSettings') is mapping) else {} -%}
+        {%- set sock = stream.sockopt if (stream.get('sockopt') is mapping) else {} -%}
+        {%- set fr = settings.get('finalRules') if (settings.get('finalRules') is sequence and settings.get('finalRules') is not string and settings.get('finalRules') is not mapping) else [] -%}
+        {%- if fr[:1] != [_xui_guard] -%}
+          {%- set ns.all_guard = false -%}
+        {%- endif -%}
+        {%- set fields = [
+          ('sockopt.domainStrategy', sock.get('domainStrategy')),
+          ('settings.domainStrategy', settings.get('domainStrategy')),
+          ('settings.targetStrategy', settings.get('targetStrategy')),
+          ('out.targetStrategy', out.get('targetStrategy'))
+        ] -%}
+        {%- set fns = namespace(force=[], other=[]) -%}
+        {%- for fname, fval in fields -%}
+          {%- if fval is string and fval | trim | length > 0 -%}
+            {%- set val = fval | trim -%}
+            {%- set safe_val = val if (val is match('^[A-Za-z0-9_-]{1,24}\\Z')) else '<非常规值>' -%}
+            {%- if val == 'ForceIPv4' -%}
+              {%- set fns.force = fns.force + [fname ~ '=ForceIPv4'] -%}
+            {%- else -%}
+              {%- set fns.other = fns.other + [fname ~ '=' ~ safe_val] -%}
+            {%- endif -%}
+          {%- elif fval is not none and fval is not string -%}
+            {%- set fns.other = fns.other + [fname ~ '=<非常规值>'] -%}
+          {%- endif -%}
+        {%- endfor -%}
+        {%- if fns.other | length > 0 and fns.force | length > 0 -%}
+          {%- set ns.reasons = ns.reasons + ['存在非 ForceIPv4 冲突策略（' ~ (fns.other | join('、')) ~ '）'] -%}
+        {%- elif fns.other | length > 0 -%}
+          {%- set ns.reasons = ns.reasons + ['策略不是 ForceIPv4（当前：' ~ (fns.other | join('、')) ~ '）'] -%}
+        {%- elif fns.force | length == 0 -%}
+          {%- set ns.reasons = ns.reasons + ['未设置 ForceIPv4（当前策略：未设置）'] -%}
+        {%- else -%}
+          {%- for item in fns.force -%}
+            {%- if item not in ns.force_items -%}
+              {%- set ns.force_items = ns.force_items + [item] -%}
+            {%- endif -%}
+          {%- endfor -%}
+        {%- endif -%}
       {%- endfor -%}
-      出站规则已强制使用 IPv4（直连出站：{{ ns.direct }}，已配置 ForceIPv4 及首条 ::/0 拦截，核心版本：{{ _core_version }}）
+      {%- set guard_hint = '含首条 ::/0 拦截' if ns.all_guard else '未含首条 ::/0 拦截' -%}
+      {%- if ns.direct == 0 -%}
+      出站规则未设置 ForceIPv4：缺少显式直连出站（freedom/direct）
+      {%- elif ns.reasons | length > 0 -%}
+      出站规则未设置 ForceIPv4：{{ ns.reasons | unique | join('；') }}（直连出站：{{ ns.direct }}，{{ guard_hint }}）
       {%- else -%}
-      {%- set ns = namespace(reasons=[]) -%}
-      {%- for out in _xui_runtime.outbounds if (out.protocol | lower in ['freedom', 'direct']) -%}
-        {%- set settings = out.settings | default({}, true) -%}
-        {%- set stream = out.streamSettings | default({}, true) -%}
-        {%- set sock = stream.sockopt | default({}, true) -%}
-        {%- if sock.get('domainStrategy') != 'ForceIPv4' and '缺少 ForceIPv4（sockopt.domainStrategy）' not in ns.reasons -%}
-          {%- set ns.reasons = ns.reasons + ['缺少 ForceIPv4（sockopt.domainStrategy）'] -%}
-        {%- endif -%}
-        {%- if _core_version == '26.6.27' and settings.get('targetStrategy') != 'ForceIPv4' and '26.6.27 核心缺少 targetStrategy=ForceIPv4' not in ns.reasons -%}
-          {%- set ns.reasons = ns.reasons + ['26.6.27 核心缺少 targetStrategy=ForceIPv4'] -%}
-        {%- endif -%}
-        {%- if ('targetStrategy' in out or 'domainStrategy' in settings or (_core_version != '26.6.27' and 'targetStrategy' in settings)) and '存在冲突的旧策略字段（targetStrategy/domainStrategy）' not in ns.reasons -%}
-          {%- set ns.reasons = ns.reasons + ['存在冲突的旧策略字段（targetStrategy/domainStrategy）'] -%}
-        {%- endif -%}
-        {%- if (settings.get('finalRules') | default([], true))[:1] != [_xui_guard] and '缺少首条 ::/0 拦截规则' not in ns.reasons -%}
-          {%- set ns.reasons = ns.reasons + ['缺少首条 ::/0 拦截规则'] -%}
-        {%- endif -%}
-      {%- endfor -%}
-      {%- if ns.reasons | length == 0 -%}
-        {%- set ns.reasons = ['出站配置与严格 IPv4 规范不一致'] -%}
-      {%- endif -%}
-      出站规则未强制使用 IPv4：{{ ns.reasons | join('；') }}
+      出站规则已设置 ForceIPv4（直连出站：{{ ns.direct }}，策略：{{ ns.force_items | join('、') }}，{{ guard_hint }}）
       {%- endif -%}

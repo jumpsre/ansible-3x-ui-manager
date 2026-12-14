@@ -295,7 +295,7 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 | inspect（默认） | xui_config 结合状态与 SSH 读取的 bin/config.json，显示入站、出口、直连和策略计数 |
 | subscription | 独立的 xui_subscription 通过 API 校验连接后读取 POST setting/all 的 subEnable 开关（关闭输出绿色 ok，开启输出红色 FAILED! 告警），无需提权、不访问 /proc，也不要求运行中的核心 |
 | export | 仅在节点生成包含 runtime 的 export-*.json，--check 只预测 |
-| ipv4_check | 仅基于运行文件 bin/config.json 与核心版本只读核对是否已强制直连 IPv4（合规输出绿色 ok，未强制或不支持输出红色 FAILED!）；需按需加 -b -K 读取 /proc 与运行文件，不调用 xray/、不修改或备份，--check 行为一致 |
+| ipv4_check | 仅基于运行文件 bin/config.json 只读核对所有 `freedom`/`direct` 直连出站策略是否为 `ForceIPv4`（全部为 `ForceIPv4` 输出绿色 ok，缺失或非 `ForceIPv4`/被覆盖输出红色 FAILED!）；需按需加 -b -K 读取 /proc 与运行文件，不调用 xray/、不修改或备份，--check 行为一致 |
 | ipv4 | --check 仅根据运行文件预估，实际应用还需读取、复核并更新持久模板 |
 
 状态、检查、订阅和 IPv4 只读核查同批执行（`serial: '100%'`），个别失败或未达标不影响其他节点报告。导出与 IPv4 变更每批一台，失败停止后续批次。
@@ -310,11 +310,11 @@ ansible-playbook -i inventory/local.yml config.yml --limit ui01 --ask-vault-pass
 - 若返回了 1 至 65535 的非布尔整数 `subPort`，仅在“订阅服务已开启”或“订阅服务已关闭”后附带显示端口数字（例如`（订阅端口：2096）`），不以端口配置或进程监听作为判断条件，不访问订阅链接，也不验证订阅端口监听、反代或公网可达性。
 - 明确区分异常兜底：已确认开启（`subEnable: true`）会直接输出“订阅服务已开启”并触发原生 `FAILED!`，不会落入异常兜底；仅当 `obj` 非对象、`subEnable` 缺失或非布尔值，或发生连接、认证、HTTP 状态、TLS 证书分类校验、面板版本、模板或误加提权等异常时，才进入异常兜底，输出“无法判断订阅状态（<阶段>）：<脱敏中文诊断>”（不含 URL、令牌、密码和正文）并标记该节点失败，同样不阻断同批其它节点。
 
-**IPv4 只读核查（`ipv4_check`）**。复用 `xui_config` 严格直连 IPv4 策略与双版本规则（3.4.2 配 26.6.27、3.12.0 配 26.11.9），基于 `xui_api`、`panel`、`/proc` 核心进程与 `bin/config.json` 做全批只读核对（非 `root` 用户通常需要 `-b` 或 `-b -K` 提权），绝不调用 `POST xray/` 或 `GET server/getConfigJson`，也不写备份或修改任何配置；加或不加 `--check` 行为一致：
-- **已强制 IPv4（合规）**：以正常绿色 `ok:` 输出“出站规则已强制使用 IPv4”及脱敏摘要（直连出站数量、ForceIPv4 与首条 `::/0` 拦截状态、核心版本）；同批全部合规时剧本返回退出码 `0`。
-- **未强制 IPv4 或存在不支持配置（不合规）**：以 Ansible 原生红色 `FAILED!` 输出“出站规则未强制使用 IPv4：<脱敏中文原因>”（如缺少 `ForceIPv4`、26.6.27 缺少 `targetStrategy=ForceIPv4`、存在冲突旧策略字段、缺少首条 `::/0` 拦截规则或存在不支持的出站策略），不落入异常兜底，也不阻断同批其它节点输出。
-- **检测过程异常**：API 不可达、权限不足读取 `/proc` 或 `bin/config.json`、核心未运行或版本组合不受支持等情况，走 `block/rescue` 输出“读取、校验或备份失败（<阶段>）：<脱敏诊断>”，明确区分检测异常与规则未强制。
-- **与 `ipv4 --check` 的差异与局限**：`ipv4_check` 仅核对运行文件与策略规则，不执行核心 `run -test` 也不检查核心监听端口，且不查询持久模板（`v3.4.2` 热更新后运行文件可能滞后于内存状态，如需实际应用仍以 `ipv4` 为准）。
+**IPv4 只读核查（`ipv4_check`）**。基于 `xui_api`、`panel`、`/proc` 核心进程与 `bin/config.json` 做全批只读核对（非 `root` 用户通常需要 `-b` 或 `-b -K` 提权），聚焦检查运行配置中是否存在显式 `freedom`/`direct` 直连出站，以及所有直连出站策略是否已设置为 `ForceIPv4`（兼容 `streamSettings.sockopt.domainStrategy`、`settings.domainStrategy`、`settings.targetStrategy` 与出站顶层 `targetStrategy`，且不被同对象上非 `ForceIPv4` 字段覆盖；不以 `::/0` 拦截规则或核心版本配对作为失败条件，仅在摘要中附带提示是否含首条 `::/0` 拦截）。绝不调用 `POST xray/` 或 `GET server/getConfigJson`，也不写备份或修改任何配置；加或不加 `--check` 行为一致：
+- **已设置 ForceIPv4（绿色）**：以正常绿色 `ok:` 输出“出站规则已设置 ForceIPv4”及脱敏摘要（直连出站数量、命中策略字段、是否含首条 `::/0` 拦截）；同批全部达标时剧本返回退出码 `0`。
+- **未设置 ForceIPv4（红色）**：缺少显式 `freedom`/`direct` 出站，或任一直连出站未设置 `ForceIPv4`、策略为其它值（如 `AsIs`/`UseIPv4`）或存在非 `ForceIPv4` 冲突字段时，以 Ansible 原生红色 `FAILED!` 输出“出站规则未设置 ForceIPv4：<脱敏中文原因>”，不落入异常兜底，也不阻断同批其它节点输出。
+- **检测过程异常**：API 不可达、权限不足读取 `/proc` 或 `bin/config.json`、核心未运行或 `xui_api` 面板版本校验未通过等情况，走 `block/rescue` 输出“读取、校验或备份失败（<阶段>）：<脱敏诊断>”，明确区分检测异常与策略未达标。
+- **与 `ipv4`（含 `--check`）的区分**：`ipv4_check` 仅只读核对直连出站 `ForceIPv4` 策略并输出绿/红结果；`ipv4`（含 `--check`）则是严格直连 IPv4 改造方案（同时写入 `sockopt.domainStrategy`、26.6.27 `targetStrategy`、清理冲突旧字段、首条 `::/0` 拦截，并执行 `run -test` 与持久模板校验/应用）。`ipv4_check` 不执行核心 `run -test` 也不查询持久模板（`v3.4.2` 热更新后运行文件可能滞后于内存状态，如需实际应用仍以 `ipv4` 为准）。
 
 ## 严格直连 IPv4
 

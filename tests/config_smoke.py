@@ -268,95 +268,107 @@ print(20 if sys.argv[1] == "show" else "active")
     finally:
         inventory.write_text(valid)
 
-    # ipv4_check 只读合规检查回归：双版本绿灯、各类不合规红灯、同批隔离、不写接口/不备份与异常兜底。
+    # ipv4_check 只读核查回归：各种 ForceIPv4 写法绿灯、非 ForceIPv4/缺失/冲突红灯、同批隔离、不写接口/不备份与异常兜底。
     before_private = sorted(p.name for p in (base / "private").iterdir())
-    runtime_ok_312 = dict(updated, inbounds=[{"tag": SECRET}])
-    runtime.write_text(json.dumps(runtime_ok_312))
-    for check_flag in (False, True):
-        events.clear()
-        chk_ok = run("ipv4_check", check=check_flag)
-        assert "ok: [one]" in chk_ok and "出站规则已强制使用 IPv4" in chk_ok and "FAILED!" not in chk_ok
-        assert events == ["server/status"]
+    runtime_ok_sockopt = dict(updated, inbounds=[{"tag": SECRET}])
+    runtime_ok_settings_ds = {
+        "outbounds": [{"protocol": "freedom", "settings": {"domainStrategy": "ForceIPv4", "finalRules": [{"action": "allow"}]}},
+                      {"protocol": "blackhole", "tag": SECRET}],
+        "inbounds": [{"tag": SECRET}],
+    }
+    runtime_ok_settings_ts = {
+        "outbounds": [{"protocol": "direct", "settings": {"targetStrategy": "ForceIPv4"}}],
+        "inbounds": [{"tag": SECRET}],
+    }
+    runtime_ok_out_ts = {
+        "outbounds": [{"protocol": "freedom", "targetStrategy": "ForceIPv4"},
+                      {"protocol": "wireguard", "tag": SECRET}],
+        "inbounds": [{"tag": SECRET}],
+    }
+
+    for cfg, expected_hint in (
+        (runtime_ok_sockopt, "含首条 ::/0 拦截"),
+        (runtime_ok_settings_ds, "settings.domainStrategy=ForceIPv4"),
+        (runtime_ok_settings_ts, "settings.targetStrategy=ForceIPv4"),
+        (runtime_ok_out_ts, "out.targetStrategy=ForceIPv4"),
+    ):
+        runtime.write_text(json.dumps(cfg))
+        for check_flag in (False, True):
+            events.clear()
+            chk_ok = run("ipv4_check", check=check_flag)
+            assert "ok: [one]" in chk_ok and "出站规则已设置 ForceIPv4" in chk_ok
+            assert expected_hint in chk_ok and "FAILED!" not in chk_ok
+            assert events == ["server/status"]
+
+    runtime.write_text(json.dumps(runtime_ok_settings_ds))
     events.clear()
     chk_batch_ok = run("ipv4_check", both=True)
     assert "ok: [one]" in chk_batch_ok and "ok: [two]" in chk_batch_ok and "FAILED!" not in chk_batch_ok
     assert events == ["server/status", "server/status"]
 
-    bad_no_force = json.loads(json.dumps(runtime_ok_312))
-    bad_no_force["outbounds"][0]["streamSettings"]["sockopt"].pop("domainStrategy")
-    bad_no_guard = json.loads(json.dumps(runtime_ok_312))
-    bad_no_guard["outbounds"][0]["settings"]["finalRules"].pop(0)
-    bad_old_field = json.loads(json.dumps(runtime_ok_312))
-    bad_old_field["outbounds"][0]["settings"]["targetStrategy"] = "ForceIPv4"
-    bad_wireguard = json.loads(json.dumps(runtime_ok_312))
-    bad_wireguard["outbounds"].append({"protocol": "wireguard", "tag": SECRET})
+    # 不限定核心版本配对（3.12.0 + 26.6.27 仍可正常只读核查）
+    events.clear()
+    chk_other_core = run("ipv4_check", XRAY="26.6.27")
+    assert "ok: [one]" in chk_other_core and "出站规则已设置 ForceIPv4" in chk_other_core
+
+    bad_asis = {"outbounds": [{"protocol": "freedom", "settings": {"domainStrategy": "AsIs"}}], "inbounds": [{"tag": SECRET}]}
+    bad_useipv4 = {"outbounds": [{"protocol": "direct", "targetStrategy": "UseIPv4"}], "inbounds": [{"tag": SECRET}]}
+    bad_unset = {"outbounds": [{"protocol": "freedom", "settings": {"finalRules": [{"action": "allow"}]}}], "inbounds": [{"tag": SECRET}]}
+    bad_conflict = {
+        "outbounds": [{"protocol": "freedom", "settings": {"domainStrategy": "AsIs"},
+                       "streamSettings": {"sockopt": {"domainStrategy": "ForceIPv4"}}}],
+        "inbounds": [{"tag": SECRET}],
+    }
+    bad_mixed_direct = {
+        "outbounds": [{"protocol": "freedom", "settings": {"domainStrategy": "ForceIPv4"}},
+                      {"protocol": "direct", "settings": {"domainStrategy": "AsIs"}}],
+        "inbounds": [{"tag": SECRET}],
+    }
     bad_no_direct = {"outbounds": [{"protocol": "blackhole", "tag": SECRET}], "inbounds": [{"tag": SECRET}]}
 
     for cfg, expected_reason in (
-        (bad_no_force, "缺少 ForceIPv4"),
-        (bad_no_guard, "缺少首条 ::/0 拦截规则"),
-        (bad_old_field, "存在冲突的旧策略字段"),
-        (bad_wireguard, "存在不支持的出站策略"),
-        (bad_no_direct, "缺少显式直连出口"),
+        (bad_asis, "settings.domainStrategy=AsIs"),
+        (bad_useipv4, "out.targetStrategy=UseIPv4"),
+        (bad_unset, "未设置 ForceIPv4"),
+        (bad_conflict, "存在非 ForceIPv4 冲突策略"),
+        (bad_mixed_direct, "settings.domainStrategy=AsIs"),
+        (bad_no_direct, "缺少显式直连出站"),
     ):
         runtime.write_text(json.dumps(cfg))
         events.clear()
         bad_out = run("ipv4_check", ok=False)
         assert "fatal: [one]: FAILED!" in bad_out
-        assert "出站规则未强制使用 IPv4" in bad_out and expected_reason in bad_out
+        assert "出站规则未设置 ForceIPv4" in bad_out and expected_reason in bad_out
         assert "读取、校验或备份失败" not in bad_out
         assert events == ["server/status"]
 
-    runtime.write_text(json.dumps(bad_no_force))
+    runtime.write_text(json.dumps(bad_unset))
     events.clear()
     bad_batch = run("ipv4_check", ok=False, both=True)
     assert "fatal: [one]: FAILED!" in bad_batch and "fatal: [two]: FAILED!" in bad_batch
-    assert bad_batch.count("出站规则未强制使用 IPv4") >= 2
-
-    version, core = "3.4.2", "26.6.27"
-    script(base / "x-ui", 'print("3.4.2")')
-    runtime.write_text(json.dumps(runtime_ok_312))
-    events.clear()
-    v342_missing_ts = run("ipv4_check", ok=False, XRAY=core)
-    assert "26.6.27 核心缺少 targetStrategy=ForceIPv4" in v342_missing_ts
-    assert "读取、校验或备份失败" not in v342_missing_ts
-
-    runtime_ok_342 = json.loads(json.dumps(runtime_ok_312))
-    for out in runtime_ok_342["outbounds"][:2]:
-        out["settings"]["targetStrategy"] = "ForceIPv4"
-    runtime.write_text(json.dumps(runtime_ok_342))
-    events.clear()
-    v342_ok = run("ipv4_check", XRAY=core)
-    assert "ok: [one]" in v342_ok and "出站规则已强制使用 IPv4" in v342_ok
-    assert events == ["server/status"]
-
-    version = "3.12.0"
-    script(base / "x-ui", 'print("3.12.0")')
-    runtime.write_text(json.dumps(runtime_ok_312))
-    events.clear()
-    bad_ver = run("ipv4_check", ok=False, XRAY="26.6.27")
-    assert "读取、校验或备份失败" in bad_ver and "出站规则未强制使用 IPv4" not in bad_ver
+    assert bad_batch.count("出站规则未设置 ForceIPv4") >= 2
 
     core = "26.11.9"
     mode = "deny"
     events.clear()
     api_err = run("ipv4_check", ok=False)
     assert "读取、校验或备份失败" in api_err and "返回 HTTP 401" in api_err
-    assert "出站规则未强制使用 IPv4" not in api_err
+    assert "出站规则未设置 ForceIPv4" not in api_err
     mode = ""
 
     if os.geteuid() != 0:
         runtime.chmod(0o000)
         try:
             perm_err = run("ipv4_check", ok=False)
-            assert "读取、校验或备份失败" in perm_err and "出站规则未强制使用 IPv4" not in perm_err
+            assert "读取、校验或备份失败" in perm_err and "出站规则未设置 ForceIPv4" not in perm_err
         finally:
             runtime.chmod(0o600)
 
+    runtime.write_text(json.dumps(runtime_ok_settings_ds))
     try:
         inventory.write_text(json.dumps(multi_inv))
         chk_mixed = run("ipv4_check", ok=False, both=True)
-        assert "ok: [one]" in chk_mixed and "出站规则已强制使用 IPv4" in chk_mixed
+        assert "ok: [one]" in chk_mixed and "出站规则已设置 ForceIPv4" in chk_mixed
         assert "缺少面板 API 连接变量" in chk_mixed
     finally:
         inventory.write_text(valid)
