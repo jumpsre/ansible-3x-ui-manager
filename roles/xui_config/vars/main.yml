@@ -1,3 +1,5 @@
 ---
 _xui_store: /var/lib/xui-private
 _xui_guard: {action: block, ip: ['::/0']}
+# v3.4.2 表单只读写 freedom.settings.domainStrategy。
+_xui_legacy_form: "{{ _panel_version | default('') == '3.4.2' and _core_version | default('') == '26.6.27' }}"

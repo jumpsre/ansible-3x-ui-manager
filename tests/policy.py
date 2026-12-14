@@ -9,13 +9,14 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def enforce(config, ok=True):
+def enforce(config, ok=True, panel="3.12.0", core="26.11.9"):
     with tempfile.TemporaryDirectory() as tmp:
         play = Path(tmp, "policy.yml")
         dest = Path(tmp, "out.json")
         play.write_text(json.dumps([{
             "hosts": "localhost", "connection": "local", "gather_facts": False,
-            "vars": {"_xui_source": config, "ansible_python_interpreter": sys.executable},
+            "vars": {"_xui_source": config, "_panel_version": panel, "_core_version": core,
+                     "ansible_python_interpreter": sys.executable},
             "tasks": [
                 {"ansible.builtin.import_role": {"name": "xui_config", "tasks_from": "policy"}},
                 {"ansible.builtin.copy": {"dest": str(dest), "mode": "0600",
@@ -36,9 +37,13 @@ if __name__ == "__main__":
     candidate = enforce(default)
     assert candidate["outbounds"][0]["settings"]["finalRules"][1]["ip"] == ["geoip:private"]
     assert enforce(candidate) == candidate
+    # 核心版本相同或面板版本相同都不足以选择旧表单字段。
+    for panel, core in (("3.12.0", "26.6.27"), ("3.4.2", "26.11.9")):
+        assert enforce(default, panel=panel, core=core) == candidate
     for bad in ({"protocol": "blackhole"}, {"sendThrough": "::1"}, {"settings": {"redirect": "[::1]:80"}},
                 {"streamSettings": {"sockopt": {"dialerProxy": "chain"}}},
                 {"proxySettings": {"tag": "chain"}}, {"Settings": {}}, {"TargetStrategy": "UseIPv6"},
+                {"settings": {"DomainStrategy": "UseIPv6"}}, {"settings": {"TargetStrategy": "UseIPv6"}},
                 {"settings": {"FinalRules": []}}, {"streamSettings": {"sockopt": {"V6ONLY": True}}},
                 {"settings": {"finalRules": {}}}, {"mux": {"enabled": True}}, {"sendThrough": "256.0.0.1"}):
         enforce({"outbounds": [{"protocol": "freedom", **bad}]}, ok=False)

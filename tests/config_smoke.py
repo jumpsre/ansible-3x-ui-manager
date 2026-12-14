@@ -1,5 +1,6 @@
 """Exercise the actual roles against loopback HTTP and synthetic Linux process evidence."""
 import json
+from copy import deepcopy
 import os
 from pathlib import Path
 import shutil
@@ -108,7 +109,7 @@ class Panel(BaseHTTPRequestHandler):
                 ok = False
                 if mode == "concurrent":
                     saved["other"] = 2
-            elif version == "3.12.0" and mode != "stale":
+            elif mode != "stale":
                 runtime.write_text(json.dumps(dict(saved, inbounds=[])))
         assert (self.command == "GET") == (endpoint == "server/status")
         self.send_response(200)
@@ -253,7 +254,11 @@ print(20 if sys.argv[1] == "show" else "active")
     version, core, mode, saved = "3.4.2", "26.6.27", "", original
     script(base / "x-ui", 'print("3.4.2")')
     run("ipv4", XRAY=core)
-    assert saved["outbounds"][0]["settings"]["targetStrategy"] == "ForceIPv4"
+    legacy_updated = deepcopy(updated)
+    for direct in legacy_updated["outbounds"][:2]:
+        direct["settings"]["domainStrategy"] = "ForceIPv4"
+    assert saved == legacy_updated
+    assert json.loads(runtime.read_text())["outbounds"] == saved["outbounds"]
     events.clear()
     run("ipv4", XRAY=core)
     assert "xray/update" not in events
@@ -435,7 +440,7 @@ print(20 if sys.argv[1] == "show" else "active")
     events.clear()
     fix_batch_312 = run("ipv4_check", both=True, extra=["xui_ipv4_fix=true"])
     assert "changed: [one]" in fix_batch_312
-    assert "已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核" in fix_batch_312
+    assert "已应用 ForceIPv4 出站策略并通过复核" in fix_batch_312
     assert "ok: [two]" in fix_batch_312 and "无需修改" in fix_batch_312
     assert "FAILED!" not in fix_batch_312
     assert saved == updated
@@ -448,24 +453,52 @@ print(20 if sys.argv[1] == "show" else "active")
         original=original, applied=updated, outboundTestUrl=url
     )
 
-    # 3.4.2 + 26.6.27：未开启节点修复并设置 targetStrategy=ForceIPv4，已合规节点跳过。
-    version, core, mode, saved = "3.4.2", "26.6.27", "", original
+    # 同一模板的两个直连分别模拟 jp01 旧写法与旧表单原样保存后仅剩 socket 的情况。
+    version, core, mode = "3.4.2", "26.6.27", ""
     script(base / "x-ui", 'print("3.4.2")')
-    runtime.write_text(json.dumps(dict(original, inbounds=[{"tag": SECRET}])))
-    events.clear()
-    fix_342 = run("ipv4_check", extra=["xui_ipv4_fix=true"], XRAY=core)
-    assert "changed: [one]" in fix_342
-    assert "已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核" in fix_342
-    assert saved["outbounds"][0]["settings"]["targetStrategy"] == "ForceIPv4"
-    assert events.count("xray/update") == 1
-    after_342_private = sorted(p.name for p in (base / "private").iterdir())
-    assert len([n for n in after_342_private if n not in after_312_private]) == 1
+    legacy_source = deepcopy(updated)
+    legacy_source["outbounds"][0]["settings"]["targetStrategy"] = "ForceIPv4"
+    saved = legacy_source
+    runtime.write_text(json.dumps(dict(saved, inbounds=[{"tag": SECRET}])))
+    for extra in ([], ["xui_ipv4_fix=false"]):
+        events.clear()
+        assert "出站规则已设置 ForceIPv4" in run("ipv4_check", extra=extra, XRAY=core)
+        assert events == ["server/status"]
+    fix = ["xui_ipv4_fix=true"]
+    # 单独预演只有 socket 的节点，避免另一个出口上的 targetStrategy 掩盖误跳过。
+    for source in (updated, legacy_source):
+        runtime.write_text(json.dumps(source))
+        events.clear()
+        preview = run("ipv4_check", check=True, extra=fix, XRAY=core)
+        assert "changed: [one]" in preview and "无需修改" not in preview
+        assert events == ["server/status"] and saved == legacy_source
+        assert sorted(p.name for p in (base / "private").iterdir()) == after_312_private
 
-    runtime.write_text(json.dumps(runtime_ok_settings_ds))
+    # 同 PID 热更新后磁盘仍旧，须失败并条件回滚；模板已迁移但磁盘仍旧也不能报成功。
+    mode = "stale"
     events.clear()
-    fix_342_skip = run("ipv4_check", extra=["xui_ipv4_fix=true"], XRAY=core)
-    assert "ok: [one]" in fix_342_skip and "无需修改" in fix_342_skip
-    assert "xray/" not in events and "xray/update" not in events
+    failure = run("ipv4_check", ok=False, both=True, extra=fix, XRAY=core)
+    assert "已回滚" in failure and saved == legacy_source and events.count("xray/update") == 2
+    saved = legacy_updated
+    events.clear()
+    drift = run("ipv4_check", ok=False, extra=fix, XRAY=core)
+    assert "核对运行配置与持久模板是否一致" in drift and "xray/update" not in events
+
+    mode, saved = "", legacy_source
+    before_migration = set((base / "private").glob("backup-*"))
+    events.clear()
+    fix_342 = run("ipv4_check", extra=fix, XRAY=core)
+    assert "changed: [one]" in fix_342 and "已应用 ForceIPv4 出站策略并通过复核" in fix_342
+    assert saved == legacy_updated and json.loads(runtime.read_text())["outbounds"] == saved["outbounds"]
+    assert events.count("xray/update") == 1 and events.count("xray/") == 3
+    migration_backup, = set((base / "private").glob("backup-*")) - before_migration
+    assert json.loads(migration_backup.read_text()) == dict(original=legacy_source, applied=saved, outboundTestUrl=url)
+    after_342_private = sorted(p.name for p in (base / "private").iterdir())
+
+    events.clear()
+    fix_342_skip = run("ipv4_check", extra=fix, XRAY=core)
+    assert "无需修改" in fix_342_skip and "changed:" not in fix_342_skip
+    assert events == ["server/status"]
     assert sorted(p.name for p in (base / "private").iterdir()) == after_342_private
 
     # 不支持的版本组合与写失败条件恢复停批（serial: 1 阻断后续节点 two）。

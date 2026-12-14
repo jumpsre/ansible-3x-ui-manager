@@ -4,9 +4,9 @@
 {# 26.11.9 会迁移旧策略覆盖 sockopt。只移除相关键，保留其他配置。 #}
 {% set clean = out | dict2items | rejectattr('key','equalto','targetStrategy') | items2dict %}
 {% set settings = out.settings | default({}) | dict2items | rejectattr('key','in',['domainStrategy','targetStrategy']) | items2dict %}
-{# 旧核心在 freedom 内、最终过滤之前解析域名。 #}
-{% if _core_version | default("") == "26.6.27" %}
-{% set settings = settings | combine({"targetStrategy":"ForceIPv4"}) %}
+{# 旧面板表单读写 domainStrategy，26.6.27 在 freedom 最终过滤前使用该策略。 #}
+{% if _xui_legacy_form | bool %}
+{% set settings = settings | combine({"domainStrategy":"ForceIPv4"}) %}
 {% endif %}
 {% set stream = out.streamSettings | default({}) %}
 {% set sock = stream.sockopt | default({}) | combine({'domainStrategy':'ForceIPv4'}) %}

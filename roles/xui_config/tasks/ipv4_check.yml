@@ -89,3 +89,17 @@
       {%- else -%}
       出站规则已设置 ForceIPv4（直连出站：{{ ns.direct }}，策略：{{ ns.force_items | join('、') }}，{{ guard_hint }}）
       {%- endif -%}
+
+# 只读合规性只描述出口；显式修复另查所有旧版直连的表单字段与旧别名。
+- name: 检查旧版直连是否需要迁移表单字段
+  when: xui_ipv4_fix | bool and _xui_legacy_form | bool
+  ansible.builtin.set_fact:
+    _xui_form_migration: >-
+      {%- set ns = namespace(needed=false) -%}
+      {%- for out in _xui_runtime.outbounds if out.protocol | lower in ['freedom', 'direct'] -%}
+        {%- set settings = out.settings if out.get('settings') is mapping else {} -%}
+        {%- if settings.get('domainStrategy') != 'ForceIPv4' or 'targetStrategy' in settings or 'targetStrategy' in out -%}
+          {%- set ns.needed = true -%}
+        {%- endif -%}
+      {%- endfor -%}
+      {{ ns.needed }}

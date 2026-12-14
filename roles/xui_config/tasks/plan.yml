@@ -23,22 +23,11 @@
   ansible.builtin.set_fact:
     _xui_needed: "{{ _xui_candidate != _xui_source }}"
 
-# 旧版热更新不刷新磁盘。只有将旧快照做相同变换即可得到现有模板时才允许空操作。
+# 旧面板热更新可能留下旧运行文件。漂移时无法确认实际出口，停止写入。
 - name: 核对运行配置与持久模板是否一致
-  when: _xui_runtime.outbounds != _xui_source.outbounds
-  block:
-    - name: 确认仅旧版面板可保留未刷新的运行文件
-      ansible.builtin.assert:
-        fail_msg: "运行文件与持久模板不一致"
-        that: not _xui_needed and _panel_version == '3.4.2'
-    - name: 根据运行文件推算变更结果
-      ansible.builtin.import_tasks: policy.yml
-      vars:
-        _xui_source: "{{ _xui_runtime }}"
-    - name: 确认推算结果与持久模板一致
-      ansible.builtin.assert:
-        fail_msg: "推算的出口配置与持久模板不一致"
-        that: _xui_candidate.outbounds == _xui_source.outbounds
+  ansible.builtin.assert:
+    fail_msg: "运行文件与持久模板不一致"
+    that: _xui_runtime.outbounds == _xui_source.outbounds
 
 - name: 检查核心监听端口
   ansible.builtin.import_role:

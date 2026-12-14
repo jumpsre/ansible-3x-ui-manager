@@ -28,15 +28,12 @@
       - _core_state == 'running' and _xui_ports.owned | length > 0
       - '[_xui_panel, _xui_binary, _panel_version, _core_version] == [_before[0], _before[2], _before[3], _before[4]]'
 
-# 新版热更新应刷新磁盘，旧版仅在进程重启后要求运行文件同步。
-- name: 核对重新生成的运行配置
-  when: _panel_version == '3.12.0' or _xui_child != _before[1]
-  block:
-    - name: 读取重新生成的运行文件
-      ansible.builtin.slurp:
-        src: "{{ _xui_home }}/bin/config.json"
-      register: _regenerated
-    - name: 确认运行文件中的出口与目标配置一致
-      ansible.builtin.assert:
-        fail_msg: "运行文件中的出口与目标配置不一致"
-        that: (_regenerated.content | b64decode | from_json).outbounds == desired.outbounds
+# 两个版本都核对运行文件出口；旧版同 PID 热更新也必须通过。
+- name: 读取重新生成的运行文件
+  ansible.builtin.slurp:
+    src: "{{ _xui_home }}/bin/config.json"
+  register: _regenerated
+- name: 确认运行文件中的出口与目标配置一致
+  ansible.builtin.assert:
+    fail_msg: "运行文件中的出口与目标配置不一致"
+    that: (_regenerated.content | b64decode | from_json).outbounds == desired.outbounds

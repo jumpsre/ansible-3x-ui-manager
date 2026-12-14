@@ -47,7 +47,11 @@
       when: xui_operation == 'ipv4_check'
     - name: 判断是否进入 IPv4 变更计划阶段
       ansible.builtin.set_fact:
-        _xui_ipv4_plan: "{{ xui_operation == 'ipv4' or (xui_operation == 'ipv4_check' and (xui_ipv4_fix | bool) and not (_xui_ipv4_compliant | default(false) | bool)) }}"
+        _xui_ipv4_plan: >-
+          {{ xui_operation == 'ipv4' or
+             (xui_operation == 'ipv4_check' and xui_ipv4_fix | bool and
+              (not (_xui_ipv4_compliant | default(false) | bool) or
+               (_xui_legacy_form | bool and _xui_form_migration | default(false) | bool))) }}
     - name: 标记 IPv4 变更计划阶段
       ansible.builtin.set_fact:
         _xui_stage: 制定 IPv4 变更计划
@@ -115,11 +119,11 @@
   changed_when: ansible_check_mode and (xui_operation == 'export' or ((_xui_ipv4_plan | default(false) | bool) and (_xui_needed | default(false))))
 
 # 位于 block/rescue 之外，避免落入异常兜底，也不阻断同批其它节点检测。
-# 只读核查或已启用 ForceIPv4 时输出正常绿色 ok；只读核查不合规时触发 Ansible 原生红色 FAILED!。
+# 只读核查或无需修复时输出正常绿色 ok；只读核查不合规时触发 Ansible 原生红色 FAILED!。
 - name: 显示 IPv4 强制检查结果
   ansible.builtin.debug:
     msg: "{{ (_xui_ipv4_result ~ '，无需修改') if (xui_ipv4_fix | bool and (_xui_ipv4_compliant | bool)) else _xui_ipv4_result }}"
-  when: xui_operation == 'ipv4_check' and (not (xui_ipv4_fix | bool) or (_xui_ipv4_compliant | bool))
+  when: xui_operation == 'ipv4_check' and not (_xui_ipv4_plan | bool)
   failed_when: not (_xui_ipv4_compliant | bool)
 
 - name: 显示节点上的文件路径
@@ -134,10 +138,10 @@
 
 - name: 显示 IPv4 自动修复结果
   ansible.builtin.debug:
-    msg: "{{ ('已将未开启 ForceIPv4 的节点修改为强制 IPv4 并通过复核（节点备份：' ~ _xui_saved.path ~ '）') if (_xui_needed | default(false)) else '持久模板已为 ForceIPv4，无需修改' }}"
+    msg: "{{ ('已应用 ForceIPv4 出站策略并通过复核（节点备份：' ~ _xui_saved.path ~ '）') if (_xui_needed | default(false)) else '持久模板已为 ForceIPv4，无需修改' }}"
   when:
     - xui_operation == 'ipv4_check'
     - xui_ipv4_fix | bool
-    - not (_xui_ipv4_compliant | bool)
+    - _xui_ipv4_plan | bool
     - not ansible_check_mode
   changed_when: _xui_needed | default(false)
